@@ -1,0 +1,37 @@
+{
+  "id": "workflow-security",
+  "name": "Workflow Security",
+  "category": "Security",
+  "access": "bedrock-only",
+  "summary": "Review GitHub Actions changes for unpinned actions, injection, and unsafe triggers.",
+  "description": "Reviews changed GitHub Actions workflows and composite actions for ways they could leak secrets, run untrusted code with privileges, or be tampered with: unpinned actions, broad permissions, script injection, and unsafe triggers.",
+  "access_summary": "No AWS account access. The role can only invoke Claude on Bedrock.",
+  "secret": "AWS_PR_AGENT_WORKFLOW_ROLE_ARN",
+  "trigger": "PRs that change workflows or actions",
+  "when_to_run": [
+    "Only when a pull request changes <code>.github/workflows/**</code>, <code>.github/actions/**</code>, or any <code>action.yml</code>.",
+    "As a required check on repositories that hold deploy credentials or OIDC roles.",
+    "From a central repository via an organization ruleset, so a PR cannot edit the workflow that reviews it."
+  ],
+  "deploy_where": "Any one AWS account with Bedrock. It does not need to be an account you deploy to.",
+  "checks": [
+    "Third-party actions not pinned to a full commit SHA.",
+    "Attacker-controlled expressions inside <code>run:</code> scripts.",
+    "<code>pull_request_target</code>, <code>workflow_run</code>, and <code>issue_comment</code> workflows that run PR code with secrets.",
+    "Excess permissions, exposed secrets, unverified remote code, and weakened security checks."
+  ],
+  "does_not": [
+    "Review application code or infrastructure templates.",
+    "Judge whether the workflow's logic is correct.",
+    "Recommend removing a check or widening a trust boundary."
+  ],
+  "prompt_notes": [
+    "The prompt reviews the whole changed file, because a new trigger can make an old step dangerous.",
+    "Use <code>extra-instructions</code> to name actions or publishers your organization trusts at a version tag.",
+    "Run it from a central workflow and pin the role with <code>WorkflowRepository</code>, <code>WorkflowFile</code>, and <code>WorkflowRef</code>."
+  ],
+  "model_reason": "Exploit-path reasoning across triggers, permissions, and expressions warrants the strongest model.",
+  "model": "us.anthropic.claude-opus-5-5",
+  "action": "grolston/github-actions-agents/.github/actions/workflow-security@v1",
+  "stack_name": "github-pr-agent-workflow-security"
+}

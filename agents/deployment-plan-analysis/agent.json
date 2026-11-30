@@ -1,0 +1,56 @@
+{
+  "id": "deployment-plan-analysis",
+  "name": "Deployment Plan Analysis",
+  "category": "Infrastructure",
+  "access": "account-read",
+  "summary": "Explain a change set or Terraform plan and flag data loss, IAM escalation, exposure, and cost.",
+  "description": "Explains CloudFormation change sets and Terraform plans in plain language, per environment, and flags data-loss risk, IAM privilege escalation, new public exposure, cost increases, and plans that do not match the intent stated in the PR.",
+  "access_summary": "Reads change sets for stacks matching StackNamePattern and AWS pricing. It cannot create or execute change sets.",
+  "secret": "AWS_PR_AGENT_PLAN_ROLE_ARN",
+  "trigger": "After a plan job produces change sets",
+  "when_to_run": [
+    "After your own plan job has created change sets or Terraform plan JSON and uploaded them as artifacts.",
+    "On pull requests that change deployable infrastructure, before the deploy approval.",
+    "One analysis job can cover every environment: name the files <code>&lt;environment&gt;.json</code>."
+  ],
+  "deploy_where": "The account whose change sets it reads, or any account with Bedrock if it only reads plan files.",
+  "checks": [
+    "Every resource added, modified, replaced, or deleted, per account and region.",
+    "Replacement or deletion of stateful resources and whether a retain or snapshot policy protects them.",
+    "IAM changes: broadened permissions, wildcards, trust changes, escalation paths.",
+    "Network exposure, estimated monthly cost impact, and match with the PR description."
+  ],
+  "does_not": [
+    "Create, execute, or approve change sets.",
+    "Reconstruct a plan from source code when no plan files are provided.",
+    "Check quotas or prerequisites."
+  ],
+  "prompt_notes": [
+    "<code>cost-threshold-usd</code> is substituted into the prompt: a monthly increase above it raises an important finding.",
+    "The agent compares the plan to the PR title and body, so a clear PR description improves the intent check.",
+    "Pass organization deployment rules with <code>org-rules</code> from an org variable, never from the PR.",
+    "Scope the role with the <code>StackNamePattern</code> parameter (for example <code>myapp-*</code>)."
+  ],
+  "extra_inputs": [
+    {
+      "name": "plan-files",
+      "default": "required",
+      "description": "Workspace-relative globs of describe-change-set JSON or terraform show -json files."
+    },
+    {
+      "name": "cost-threshold-usd",
+      "default": "500",
+      "description": "Monthly cost increase that raises an important finding."
+    }
+  ],
+  "extra_params": [
+    {
+      "name": "StackNamePattern",
+      "description": "Stack names whose change sets the agent may read, e.g. myapp-*. Default * (all stacks)."
+    }
+  ],
+  "model_reason": "Reading large plan JSON and reasoning about replacement, IAM escalation, and intent is the highest-stakes analysis in the registry.",
+  "model": "us.anthropic.claude-opus-5-5",
+  "action": "grolston/github-actions-agents/.github/actions/deployment-plan-analysis@v1",
+  "stack_name": "github-pr-agent-deployment-plan-analysis"
+}

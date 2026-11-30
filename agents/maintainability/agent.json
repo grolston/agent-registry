@@ -1,0 +1,38 @@
+{
+  "id": "maintainability",
+  "name": "Maintainability",
+  "category": "Code quality",
+  "access": "bedrock-only",
+  "summary": "Flag changes that make code harder to understand, change, or debug.",
+  "description": "Judges whether a pull request makes the codebase harder to understand, change, or debug: duplication, tangled responsibilities, hidden failures, misleading names, needless complexity. It reports at most ten findings, the ones most worth a reviewer's time.",
+  "access_summary": "No AWS account access. The role can only invoke Claude on Bedrock.",
+  "secret": "AWS_PR_AGENT_MAINTAINABILITY_ROLE_ARN",
+  "trigger": "Every pull request",
+  "when_to_run": [
+    "On every non-draft pull request, in any language.",
+    "Start advisory with <code>fail-on: never</code>, then tighten to <code>critical</code> once you trust the signal.",
+    "Pair with required conversation resolution so findings are acknowledged rather than ignored."
+  ],
+  "deploy_where": "Any one AWS account with Bedrock. It does not need to be an account you deploy to.",
+  "checks": [
+    "Duplicated logic and tangled responsibilities.",
+    "Swallowed errors and fallbacks that make failure look like success.",
+    "Names and comments that no longer match the code.",
+    "Deep nesting, flag parameters, dead code, magic values, and new coupling."
+  ],
+  "does_not": [
+    "Report anything a formatter or linter decides.",
+    "Review security, tests, performance, or AWS.",
+    "Ask for abstractions the change does not need today."
+  ],
+  "prompt_notes": [
+    "The prompt limits scope to code the PR adds or changes and caps the report at ten findings.",
+    "Use <code>extra-instructions</code> to exclude directories (generated code, fixtures) or to name patterns your team accepts.",
+    "Team conventions belong in the Conventions agent, not here: this agent ignores style preferences by design."
+  ],
+  "model_reason": "Judging design trade-offs without nitpicking needs the strongest reasoning.",
+  "model_alt": "us.anthropic.claude-sonnet-5-5",
+  "model": "us.anthropic.claude-opus-5-5",
+  "action": "grolston/github-actions-agents/.github/actions/maintainability@v1",
+  "stack_name": "github-pr-agent-maintainability"
+}

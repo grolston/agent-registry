@@ -1,0 +1,50 @@
+# Quota Preflight agent
+# Copy to .github/workflows/pr-agent-quota-preflight.yml in the repository to review.
+#
+# Runs on pull requests that change infrastructure. Adjust `paths:` to match
+# where your infrastructure code lives, and `aws-region` / `target-environment`
+# to the account the role is deployed in.
+#
+# Secret (repository or environment):
+#   AWS_PR_AGENT_QUOTA_ROLE_ARN  ARN of the role created by this agent's CloudFormation template
+name: "PR agent: Quota Preflight"
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "infra/**"
+      - "**/*.tf"
+      - "**/*.yml"
+      - "**/*.yaml"
+      - "**/*.json"
+      - "cdk/**"
+
+# Never use pull_request_target with this agent: it would run with secrets on
+# untrusted fork code. Fork PRs cannot get OIDC tokens, so they are skipped.
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-agent-quota-preflight-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  quota-preflight:
+    if: github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write        # OIDC -> this agent's IAM role
+      pull-requests: write   # report comment + review threads
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: grolston/github-actions-agents/.github/actions/quota-preflight@v1
+        with:
+          aws-region: us-east-1
+          target-environment: dev
+          role-arn: ${{ secrets.AWS_PR_AGENT_QUOTA_ROLE_ARN }}
+          fail-on: critical

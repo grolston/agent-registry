@@ -1,0 +1,900 @@
+#!/usr/bin/env python3
+"""Build the Agent Registry static site.
+
+Reads registry.json, agents/<id>/ and shared/, validates every agent, and
+writes:
+
+  dist/site/  the GitHub Pages site (HTML, assets, downloadable files)
+  dist/s3/    CloudFormation templates and workflow files for the S3 bucket
+
+Standard library only; runs on Python 3.9+.
+"""
+from __future__ import annotations
+
+import html
+import json
+import os
+import re
+import shutil
+import sys
+from pathlib import Path
+from urllib.parse import quote
+
+ROOT = Path(__file__).resolve().parent.parent
+DIST = ROOT / "dist"
+SITE = DIST / "site"
+S3 = DIST / "s3"
+
+ACCESS = {
+    "account-read": ("AWS account, read-only", "Reads the target AWS account through its own OIDC role."),
+    "bedrock-only": ("Bedrock only", "No AWS account access. Its OIDC role can only invoke Claude on Bedrock."),
+    "none": ("No AWS role", "Does not need an AWS role or OIDC."),
+}
+REQUIRED = [
+    "id", "name", "category", "access", "summary", "description", "access_summary",
+    "action", "trigger", "when_to_run", "checks", "does_not", "prompt_notes",
+    "model", "model_reason",
+]
+REQUIRED_WITH_ROLE = ["secret", "stack_name", "deploy_where"]
+
+e = html.escape
+
+
+def die(msg: str) -> None:
+    print(f"error: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+# --------------------------------------------------------------------------
+# Loading and validation
+# --------------------------------------------------------------------------
+
+def parse_role(text: str) -> dict:
+    """Pull parameter names and policy statements out of a role template.
+
+    A line-based reader for the shape used by the templates in this
+    repository, so the site lists exactly what the template grants.
+    """
+    params, statements = [], []
+    section = policy = None
+    cur = None
+    in_actions = False
+    for line in text.splitlines():
+        if re.match(r"^[A-Za-z]", line):
+            section = line.split(":")[0]
+            continue
+        if section == "Parameters":
+            m = re.match(r"^  ([A-Za-z0-9]+):\s*$", line)
+            if m:
+                params.append(m.group(1))
+        if section != "Resources":
+            continue
+        m = re.match(r"^\s*- PolicyName:\s*(\S+)", line)
+        if m:
+            policy = m.group(1)
+            continue
+        if policy is None:
+            continue
+        m = re.match(r"^\s*- Sid:\s*(\S+)", line)
+        if m:
+            cur = {"policy": policy, "sid": m.group(1), "effect": "", "actions": [], "not_resource": False}
+            statements.append(cur)
+            in_actions = False
+            continue
+        if cur is None:
+            continue
+        s = line.strip()
+        if s.startswith("Effect:"):
+            cur["effect"] = s.split(":", 1)[1].strip()
+            in_actions = False
+        elif s == "Action:":
+            in_actions = True
+        elif s.startswith("Action:"):
+            cur["actions"].append(s.split(":", 1)[1].strip())
+        elif s.startswith("NotResource:"):
+            cur["not_resource"] = True
+            in_actions = False
+        elif in_actions and re.match(r"^- [a-z0-9-]+:[A-Za-z*]+$", s):
+            cur["actions"].append(s[2:])
+        elif s and not s.startswith("#"):
+            in_actions = False
+    return {"params": params, "statements": statements}
+
+
+def read_rules(path: Path) -> list:
+    if not path.is_file():
+        return []
+    return [l.strip() for l in path.read_text().splitlines() if l.strip() and not l.strip().startswith("#")]
+
+
+def load_agents() -> list:
+    agents = []
+    for d in sorted((ROOT / "agents").iterdir()):
+        if not d.is_dir():
+            continue
+        meta_path = d / "agent.json"
+        if not meta_path.is_file():
+            die(f"{d.name}: agent.json is missing")
+        try:
+            a = json.loads(meta_path.read_text())
+        except json.JSONDecodeError as exc:
+            die(f"{d.name}/agent.json: {exc}")
+        where = f"agents/{d.name}"
+        for key in REQUIRED:
+            if not a.get(key):
+                die(f"{where}/agent.json: '{key}' is required")
+        if a["id"] != d.name:
+            die(f"{where}/agent.json: id '{a['id']}' must match the directory name")
+        if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", a["id"]):
+            die(f"{where}: id must be lowercase letters, digits, and hyphens")
+        if a["access"] not in ACCESS:
+            die(f"{where}/agent.json: access must be one of {', '.join(ACCESS)}")
+        for key in ("when_to_run", "checks", "does_not", "prompt_notes"):
+            if not isinstance(a[key], list):
+                die(f"{where}/agent.json: '{key}' must be a list")
+        for name in ("workflow.yml", "prompt.md"):
+            if not (d / name).is_file():
+                die(f"{where}/{name} is missing")
+        a["workflow"] = (d / "workflow.yml").read_text()
+        a["prompt"] = (d / "prompt.md").read_text()
+        a["workflow_file"] = f"pr-agent-{a['id']}.yml"
+        if a["action"] not in a["workflow"]:
+            die(f"{where}/workflow.yml does not use the action '{a['action']}'")
+        if re.search(r"^\s*pull_request_target\s*:", a["workflow"], re.M):
+            die(f"{where}/workflow.yml must not trigger on pull_request_target")
+        a["has_role"] = a["access"] != "none"
+        a["aws_tools"] = read_rules(d / "aws-allowed-tools.txt")
+        if a["has_role"]:
+            for key in REQUIRED_WITH_ROLE:
+                if not a.get(key):
+                    die(f"{where}/agent.json: '{key}' is required when access is '{a['access']}'")
+            if not (d / "role.yml").is_file():
+                die(f"{where}/role.yml is missing (access is '{a['access']}')")
+            a["role"] = (d / "role.yml").read_text()
+            a["role_file"] = f"{a['id']}-role.yml"
+            a["role_info"] = parse_role(a["role"])
+            if not re.search(r"^  RoleArn:", a["role"], re.M):
+                die(f"{where}/role.yml needs a RoleArn output")
+            if "GitHubOrganization" not in a["role_info"]["params"]:
+                die(f"{where}/role.yml needs the GitHubOrganization parameter")
+            if a["secret"] not in a["workflow"]:
+                die(f"{where}/workflow.yml does not read the secret {a['secret']}")
+            for p in a.get("extra_params", []):
+                if p["name"] not in a["role_info"]["params"]:
+                    die(f"{where}/role.yml has no parameter {p['name']} (listed in extra_params)")
+            if a["access"] == "account-read" and not a["aws_tools"]:
+                die(f"{where}/aws-allowed-tools.txt is required when access is 'account-read'")
+            if a["access"] == "bedrock-only":
+                extra = [s for s in a["role_info"]["statements"]
+                         if s["effect"] == "Allow" and s["policy"] != "bedrock-invoke-anthropic"]
+                if extra:
+                    die(f"{where}/role.yml grants more than Bedrock but access is 'bedrock-only'")
+        elif (d / "role.yml").exists():
+            die(f"{where}: access is 'none' but role.yml exists")
+        agents.append(a)
+    if not agents:
+        die("no agents found under agents/")
+    order = {"account-read": 0, "bedrock-only": 1, "none": 2}
+    agents.sort(key=lambda a: (order[a["access"]], a["name"]))
+    return agents
+
+
+# --------------------------------------------------------------------------
+# Small renderers
+# --------------------------------------------------------------------------
+
+def inline(text: str) -> str:
+    """Markdown inline: `code`, **bold**, [text](url)."""
+    out = []
+    for i, part in enumerate(text.split("`")):
+        if i % 2:
+            out.append(f"<code>{e(part)}</code>")
+            continue
+        part = e(part, quote=False)
+        part = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", part)
+        part = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", r'<a href="\2">\1</a>', part)
+        out.append(part)
+    return "".join(out)
+
+
+def render_list(lines: list) -> str:
+    items = []  # (indent, ordered, text)
+    for line in lines:
+        m = re.match(r"^(\s*)([-*]|\d+\.)\s+(.*)$", line)
+        if m:
+            items.append([len(m.group(1)), m.group(2)[0].isdigit(), m.group(3)])
+        elif items:
+            items[-1][2] += " " + line.strip()
+    out, stack = [], []
+    for indent, ordered, text in items:
+        while stack and indent < stack[-1][0]:
+            out.append(f"</li></{stack.pop()[1]}>")
+        if stack and indent == stack[-1][0]:
+            out.append("</li>")
+        else:
+            tag = "ol" if ordered else "ul"
+            stack.append((indent, tag))
+            out.append(f"<{tag}>")
+        out.append(f"<li>{inline(text)}")
+    while stack:
+        out.append(f"</li></{stack.pop()[1]}>")
+    return "".join(out)
+
+
+def markdown(text: str) -> str:
+    """The Markdown subset used by CONTRIBUTING.md."""
+    lines = text.splitlines()
+    out, i = [], 0
+    while i < len(lines):
+        line = lines[i]
+        if not line.strip():
+            i += 1
+        elif line.startswith("```"):
+            lang = line[3:].strip() or "text"
+            j = i + 1
+            while j < len(lines) and not lines[j].startswith("```"):
+                j += 1
+            out.append(codeblock("\n".join(lines[i + 1:j]), lang))
+            i = j + 1
+        elif line.startswith("#"):
+            level = len(line) - len(line.lstrip("#"))
+            title = line[level:].strip()
+            slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+            out.append(f'<h{level} id="{slug}">{inline(title)}</h{level}>')
+            i += 1
+        elif line.startswith("|"):
+            rows = []
+            while i < len(lines) and lines[i].startswith("|"):
+                rows.append([c.strip() for c in lines[i].strip().strip("|").split("|")])
+                i += 1
+            head, body = rows[0], rows[2:]
+            out.append('<div class="table-wrap"><table class="plain"><thead><tr>'
+                       + "".join(f"<th>{inline(c)}</th>" for c in head) + "</tr></thead><tbody>"
+                       + "".join("<tr>" + "".join(f"<td>{inline(c)}</td>" for c in r) + "</tr>" for r in body)
+                       + "</tbody></table></div>")
+        elif re.match(r"^\s*([-*]|\d+\.)\s+", line):
+            block = []
+            while i < len(lines) and (lines[i].strip() and (re.match(r"^\s*([-*]|\d+\.)\s+", lines[i]) or lines[i].startswith(" "))):
+                block.append(lines[i])
+                i += 1
+            out.append(render_list(block))
+        else:
+            para = []
+            while i < len(lines) and lines[i].strip() and not re.match(r"^(#|```|\||\s*([-*]|\d+\.)\s+)", lines[i]):
+                para.append(lines[i].strip())
+                i += 1
+            out.append(f"<p>{inline(' '.join(para))}</p>")
+    return "\n".join(out)
+
+
+def hl_yaml(text: str) -> str:
+    out = []
+    for line in text.splitlines():
+        if line.lstrip().startswith("#"):
+            out.append(f'<span class="c">{e(line)}</span>')
+            continue
+        comment = ""
+        m = re.search(r"\s+#\s.*$", line)
+        if m:
+            line, comment = line[:m.start()], m.group(0)
+        m = re.match(r"^(\s*(?:-\s+)?)([A-Za-z0-9_.\-]+)(:)(\s.*|$)", line)
+        if m:
+            code = f'{e(m.group(1))}<span class="k">{e(m.group(2))}</span>:{e(m.group(4))}'
+        else:
+            code = e(line)
+        if comment:
+            code += f'<span class="c">{e(comment)}</span>'
+        out.append(code)
+    return "\n".join(out)
+
+
+ICON = {
+    "copy": '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>',
+    "download": '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14"/></svg>',
+    "launch": '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 5h5v5M19 5l-8 8M11 7H6a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-5"/></svg>',
+    "arrow": '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m0 0-5-5m5 5-5 5"/></svg>',
+    "theme": '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg>',
+    "search": '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></svg>',
+}
+
+
+def codeblock(text: str, lang: str = "text", label: str = "", download: str = "", template: bool = False) -> str:
+    """A code panel with a copy button and optional download link.
+
+    With template=True the text may contain {{ORG}} and {{REPO}}; the page
+    script swaps in what the visitor typed.
+    """
+    text = text.rstrip("\n")
+    shown = text.replace("{{ORG}}", "<your-org>").replace("{{REPO}}", "<your-repo>") if template else text
+    body = hl_yaml(shown) if lang == "yaml" and not template else e(shown)
+    tpl = f' data-template="{e(text)}"' if template else ""
+    dl = (f'<a class="code-btn" href="{e(download)}" download>{ICON["download"]}<span>Download</span></a>'
+          if download else "")
+    return (f'<div class="code"><div class="code-bar"><span class="code-label">{e(label or lang)}</span>'
+            f'<span class="code-actions">{dl}<button class="code-btn" type="button" data-copy>'
+            f'{ICON["copy"]}<span>Copy</span></button></span></div>'
+            f'<pre tabindex="0"><code{tpl}>{body}</code></pre></div>')
+
+
+def ul(items: list, cls: str = "") -> str:
+    c = f' class="{cls}"' if cls else ""
+    return f"<ul{c}>" + "".join(f"<li>{i}</li>" for i in items) + "</ul>"
+
+
+def badge(access: str) -> str:
+    return f'<span class="badge badge-{access}">{e(ACCESS[access][0])}</span>'
+
+
+def model_name(model_id: str) -> str:
+    m = re.search(r"claude-([a-z]+)-(\d+)-(\d+)", model_id)
+    return f"Claude {m.group(1).title()} {m.group(2)}.{m.group(3)}" if m else model_id
+
+
+def foundation_id(model_id: str) -> str:
+    """us.anthropic.claude-x -> anthropic.claude-x (inference profile -> model)."""
+    return re.sub(r"^(us|eu|apac|global)\.", "", model_id)
+
+
+# --------------------------------------------------------------------------
+# Page shell
+# --------------------------------------------------------------------------
+
+def page(cfg: dict, root: str, title: str, description: str, body: str, active: str = "") -> str:
+    def nav(key, href, label):
+        cur = ' aria-current="page"' if key == active else ""
+        return f'<a href="{root}{href}"{cur}>{label}</a>'
+
+    full_title = title if title == cfg["title"] else f"{title} · {cfg['title']}"
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{e(full_title)}</title>
+<meta name="description" content="{e(description)}">
+<link rel="icon" href="{root}assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="{root}assets/style.css">
+<script>try{{var t=localStorage.getItem("theme");if(t)document.documentElement.dataset.theme=t}}catch(e){{}}</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap bar">
+    <a class="brand" href="{root}"><span class="brand-mark" aria-hidden="true"></span>{e(cfg["title"])}</a>
+    <nav aria-label="Main">
+      {nav("agents", "", "Agents")}
+      {nav("setup", "get-started/", "Setup guide")}
+      {nav("contribute", "contribute/", "Contribute")}
+      <a href="https://github.com/{e(cfg["repo"])}" rel="noopener">GitHub</a>
+      <button class="icon-btn" type="button" data-theme-toggle aria-label="Switch between light and dark theme">{ICON["theme"]}</button>
+    </nav>
+  </div>
+</header>
+<main id="main">
+{body}
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Agents run through <a href="https://github.com/{e(cfg["upstream"])}">{e(cfg["upstream"])}</a> and
+    <a href="https://github.com/anthropics/claude-code-action">claude-code-action</a> on Amazon Bedrock.</p>
+    <p><a href="{root}contribute/">Contribute an agent</a> · <a href="{root}registry.json">registry.json</a> · <a href="https://github.com/{e(cfg["repo"])}">Source</a></p>
+  </div>
+</footer>
+<script src="{root}assets/app.js" defer></script>
+</body>
+</html>
+"""
+
+
+# --------------------------------------------------------------------------
+# URLs and shared snippets
+# --------------------------------------------------------------------------
+
+def s3_url(cfg: dict, key: str) -> str:
+    s3 = cfg["s3"]
+    host = "s3.amazonaws.com" if s3["region"] == "us-east-1" else f"s3.{s3['region']}.amazonaws.com"
+    prefix = s3["prefix"].strip("/")
+    path = f"{prefix}/{key}" if prefix else key
+    return f"https://{host}/{s3['bucket']}/{path}"
+
+
+def launch_url(cfg: dict, template_url: str, stack: str) -> str:
+    region = cfg["default_region"]
+    return (f"https://console.aws.amazon.com/cloudformation/home?region={region}#/stacks/quickcreate"
+            f"?templateURL={quote(template_url, safe='')}&stackName={quote(stack, safe='')}")
+
+
+OIDC_CHECK = ("aws iam list-open-id-connect-providers --query "
+              "\"OpenIDConnectProviderList[?contains(Arn, 'token.actions.githubusercontent.com')].Arn\" --output text")
+
+
+def bedrock_commands(model_id: str, region: str) -> str:
+    fm = foundation_id(model_id)
+    listing = codeblock(
+        f"aws bedrock list-inference-profiles --region {region} --query "
+        "\"inferenceProfileSummaries[?contains(inferenceProfileId, 'anthropic')].inferenceProfileId\" --output table", "bash")
+    check = codeblock(f"aws bedrock get-foundation-model-availability --model-id {fm} --region {region}", "bash")
+    enable = codeblock(
+        f"OFFER=$(aws bedrock list-foundation-model-agreement-offers --model-id {fm} --region {region} "
+        "--query \"offers[0].offerToken\" --output text)\n"
+        f"aws bedrock create-foundation-model-agreement --model-id {fm} --offer-token \"$OFFER\" --region {region}", "bash")
+    smoke = codeblock(
+        f"aws bedrock-runtime converse --model-id {model_id} --region {region} \\\n"
+        "  --messages '[{\"role\":\"user\",\"content\":[{\"text\":\"Reply with OK\"}]}]' \\\n"
+        "  --inference-config maxTokens=10 --query \"output.message.content[0].text\" --output text", "bash")
+    return f"""
+<p><strong>Check that the model is offered</strong> in the region. A <code>us.</code> inference profile must be called from a US region.</p>
+{listing}
+<p><strong>Check that the account has access.</strong> Look for <code>AVAILABLE</code> under <code>agreementAvailability</code> and <code>AUTHORIZED</code> under <code>authorizationStatus</code>.</p>
+{check}
+<p><strong>Enable it</strong> if the agreement is not yet available. The first Anthropic model in an account also needs a one-time use-case form: open the model in the Bedrock console's model catalog and submit it there.</p>
+{enable}
+<p><strong>Confirm with a real call.</strong> It should print <code>OK</code>.</p>
+{smoke}
+<p class="muted">These commands need a recent AWS CLI v2 and Bedrock permissions in the account that will hold the agent role. Model usage is billed to that account.</p>
+"""
+
+
+def table(head: list, rows: list, cls: str = "plain") -> str:
+    return ('<div class="table-wrap"><table class="' + cls + '"><thead><tr>'
+            + "".join(f"<th>{h}</th>" for h in head) + "</tr></thead><tbody>"
+            + "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows)
+            + "</tbody></table></div>")
+
+
+# --------------------------------------------------------------------------
+# Pages
+# --------------------------------------------------------------------------
+
+def index_page(cfg: dict, agents: list) -> str:
+    rows = []
+    for a in agents:
+        search = " ".join([a["name"], a["id"], a["summary"], a["category"], a["trigger"], ACCESS[a["access"]][0]]).lower()
+        rows.append(f"""<tr data-access="{a['access']}" data-search="{e(search)}">
+  <td class="col-agent" data-label="Agent"><a class="row-link" href="agents/{a['id']}/">{e(a['name'])}</a><span class="cat">{e(a['category'])}</span></td>
+  <td class="col-use" data-label="Use case">{e(a['summary'])}</td>
+  <td data-label="Run on">{e(a['trigger'])}</td>
+  <td data-label="AWS access">{badge(a['access'])}</td>
+  <td class="col-model" data-label="Model">{e(model_name(a['model']))}</td>
+  <td class="col-go" aria-hidden="true">{ICON['arrow']}</td>
+</tr>""")
+    n_read = sum(1 for a in agents if a["access"] == "account-read")
+    n_code = len(agents) - n_read
+    body = f"""
+<section class="hero">
+  <div class="wrap">
+    <p class="eyebrow">GitHub Actions · Amazon Bedrock · OIDC</p>
+    <h1>Find a review agent.<br>Deploy it in minutes.</h1>
+    <p class="lede">{e(cfg['tagline'])}</p>
+    <div class="hero-actions">
+      <a class="btn btn-primary" href="#agents">Browse {len(agents)} agents</a>
+      <a class="btn" href="get-started/">Read the setup guide</a>
+    </div>
+  </div>
+</section>
+
+<section class="wrap steps-strip" aria-label="How it works">
+  <div><span class="num">1</span><h2>Pick an agent</h2><p>Each one does a single job and says exactly what it can read.</p></div>
+  <div><span class="num">2</span><h2>Deploy its role</h2><p>One click opens the agent's CloudFormation template in your AWS account.</p></div>
+  <div><span class="num">3</span><h2>Copy the workflow</h2><p>Paste one file into <code>.github/workflows/</code> and open a pull request.</p></div>
+</section>
+
+<section class="wrap" id="agents">
+  <div class="section-head">
+    <h2>Agents</h2>
+    <p class="muted">{n_read} read an AWS account. {n_code} review code only.</p>
+  </div>
+  <div class="toolbar">
+    <label class="search">{ICON['search']}<span class="sr-only">Search agents</span>
+      <input type="search" id="q" placeholder="Search by name or use case" autocomplete="off"></label>
+    <div class="chips" role="group" aria-label="Filter by AWS access">
+      <button type="button" class="chip" data-filter="all" aria-pressed="true">All</button>
+      <button type="button" class="chip" data-filter="account-read" aria-pressed="false">Reads AWS account</button>
+      <button type="button" class="chip" data-filter="bedrock-only" aria-pressed="false">Code only</button>
+    </div>
+  </div>
+  <table class="agents">
+    <thead><tr><th>Agent</th><th>Use case</th><th>Run on</th><th>AWS access</th><th class="col-model">Model</th><th class="col-go"><span class="sr-only">Open</span></th></tr></thead>
+    <tbody>
+{''.join(rows)}
+    </tbody>
+  </table>
+  <p class="empty" id="empty" hidden>No agents match. <button type="button" class="link" id="reset">Clear the search</button></p>
+</section>
+
+<section class="wrap principles">
+  <h2>Least privilege, in three layers</h2>
+  <div class="grid-3">
+    <div><h3>One role per agent</h3><p>Each agent has its own IAM role from its own CloudFormation template: Anthropic models on Bedrock, the read APIs that agent needs, and an explicit deny on secret values and data.</p></div>
+    <div><h3>OIDC, no stored keys</h3><p>Roles trust only <code>pull_request</code> jobs or a named GitHub environment in your repository, and can be pinned to a single workflow file in a central repository.</p></div>
+    <div><h3>Read-only tools</h3><p>Claude Code runs with an allowlist of exact read-only commands. No edit, write, or web tools, and nothing that prints credentials.</p></div>
+  </div>
+</section>
+"""
+    return page(cfg, "", cfg["title"], cfg["tagline"], body, "agents")
+
+
+def permissions_html(a: dict) -> str:
+    if not a["has_role"]:
+        return ""
+    allow = [s for s in a["role_info"]["statements"] if s["effect"] == "Allow"]
+    deny = [s for s in a["role_info"]["statements"] if s["effect"] == "Deny"]
+    blocks = []
+    for s in allow:
+        kind = "Bedrock" if s["policy"] == "bedrock-invoke-anthropic" else "Read"
+        blocks.append(f'<div class="perm"><div class="perm-head"><span class="perm-kind">{kind}</span>'
+                      f'<code>{e(s["sid"])}</code></div><div class="actions">'
+                      + "".join(f"<code>{e(x)}</code>" for x in s["actions"]) + "</div></div>")
+    n_deny = sum(len(s["actions"]) for s in deny)
+    deny_html = ""
+    if deny:
+        deny_html = (f'<details class="fold"><summary>Explicit deny: {n_deny} actions that read secret values, decrypt, or read data</summary>'
+                     '<div class="actions deny">' + "".join(f"<code>{e(x)}</code>" for s in deny for x in s["actions"])
+                     + '</div><p class="muted">The deny wins even if a broader policy is attached to the role later. '
+                       'AWS-published public SSM parameters under <code>/aws/service/</code> stay readable.</p></details>')
+    tools = ""
+    if a["aws_tools"]:
+        tools = ('<details class="fold"><summary>AWS CLI allowlist: ' + str(len(a["aws_tools"]))
+                 + ' commands the agent may run</summary>' + codeblock("\n".join(a["aws_tools"]), "text", "aws-allowed-tools.txt")
+                 + '<p class="muted">The IAM role is the real boundary. This list keeps the agent from trying anything else.</p></details>')
+    elif a["access"] == "bedrock-only":
+        tools = '<p class="note">This agent gets no AWS CLI tools at all. Any <code>aws</code> command it tries is denied before it runs.</p>'
+    return f"""
+<section id="permissions">
+  <h2>Permissions</h2>
+  <p>{e(a['access_summary'])} The list below is read from the CloudFormation template, so it is exactly what the role grants.</p>
+  {''.join(blocks)}
+  {deny_html}
+  {tools}
+  <p class="muted">Trust: only <code>sts:AssumeRoleWithWebIdentity</code> from GitHub's OIDC provider, for <code>pull_request</code> jobs or a named environment in the organization and repository you set.</p>
+</section>"""
+
+
+def setup_html(cfg: dict, a: dict) -> str:
+    region = cfg["default_region"]
+    wf = codeblock(a["workflow"], "yaml", f".github/workflows/{a['workflow_file']}", f"../../workflows/{a['workflow_file']}")
+    if not a["has_role"]:
+        return f"""
+<section id="setup">
+  <h2>Set up</h2>
+  <p class="note"><strong>No AWS role needed.</strong> This agent does not use OIDC or an AWS account. Add the workflow and you are done.</p>
+  <ol class="steps">
+    <li><h3>Add the workflow</h3>
+      <p>Save this file as <code>.github/workflows/{e(a['workflow_file'])}</code> in the repository you want reviewed.</p>
+      {wf}</li>
+  </ol>
+</section>"""
+
+    tpl_url = s3_url(cfg, f"templates/{a['role_file']}")
+    oidc_url = s3_url(cfg, "templates/github-oidc-provider.yml")
+    extra = "".join(f" ParameterKey={p['name']},ParameterValue=<value>" for p in a.get("extra_params", []))
+    cli = (f"aws cloudformation create-stack --stack-name {a['stack_name']} --region {region} \\\n"
+           f"  --template-url {tpl_url} \\\n"
+           f"  --capabilities CAPABILITY_NAMED_IAM \\\n"
+           f"  --parameters ParameterKey=GitHubOrganization,ParameterValue={{{{ORG}}}} ParameterKey=RepositoryName,ParameterValue={{{{REPO}}}} ParameterKey=TrustMode,ParameterValue=pull_request")
+    if extra:
+        cli += " \\\n   " + extra
+    secret_cli = (f"gh secret set {a['secret']} --repo {{{{ORG}}}}/{{{{REPO}}}} \\\n"
+                  f"  --body \"$(aws cloudformation describe-stacks --stack-name {a['stack_name']} --region {region} "
+                  f"--query \"Stacks[0].Outputs[?OutputKey=='RoleArn'].OutputValue\" --output text)\"")
+    extra_params = ""
+    if a.get("extra_params"):
+        extra_params = "<p>This role also takes:</p>" + ul(
+            [f"<code>{e(p['name'])}</code>: {e(p['description'])}" for p in a["extra_params"]])
+    account_note = ("<p class=\"note\"><strong>No AWS account access.</strong> This agent reviews code only. "
+                    "It still needs a role, because Claude runs on Bedrock through it, but that role can do nothing else. "
+                    "Deploy it once, in any account with Bedrock.</p>" if a["access"] == "bedrock-only" else "")
+    alt = ""
+    if a.get("model_alt"):
+        alt = (f'<p class="muted">Lower-cost option: set the <code>model</code> input to <code>{e(a["model_alt"])}</code>. '
+               f'Run the same checks with that ID first.</p>')
+    return f"""
+<section id="setup">
+  <h2>Set up</h2>
+  {account_note}
+  <div class="personalize">
+    <p><strong>Fill in your repository</strong> to complete the deploy link and the commands below. Nothing leaves your browser.</p>
+    <div class="fields">
+      <label>GitHub organization or user<input type="text" data-field="org" placeholder="your-org" autocomplete="off" spellcheck="false"></label>
+      <label>Repository<input type="text" data-field="repo" placeholder="your-repo" autocomplete="off" spellcheck="false"></label>
+    </div>
+  </div>
+  <ol class="steps">
+    <li><h3>Add the GitHub OIDC provider <span class="tag">once per AWS account</span></h3>
+      <p>The provider is the trust link between GitHub and the account. Skip this step if the account already has a
+      <code>token.actions.githubusercontent.com</code> provider. This command tells you:</p>
+      {codeblock(OIDC_CHECK, "bash")}
+      <p><a class="btn btn-small" href="{e(launch_url(cfg, oidc_url, cfg['oidc_stack_name']))}" target="_blank" rel="noopener">{ICON['launch']}Deploy the OIDC provider</a></p></li>
+
+    <li><h3>Check the Bedrock model</h3>
+      <p>Recommended model: <code>{e(a['model'])}</code> ({e(model_name(a['model']))}). {e(a['model_reason'])}</p>
+      {alt}
+      {bedrock_commands(a['model'], region)}</li>
+
+    <li><h3>Deploy the agent's role</h3>
+      <p><strong>Where:</strong> {e(a['deploy_where'])}</p>
+      <p>Sign in to that AWS account, then open the template in CloudFormation. Review the parameters, acknowledge that the stack creates an IAM role, and create it.</p>
+      <p><a class="btn btn-primary" data-launch="{e(launch_url(cfg, tpl_url, a['stack_name']))}" href="{e(launch_url(cfg, tpl_url, a['stack_name']))}" target="_blank" rel="noopener">{ICON['launch']}Deploy to AWS</a>
+         <a class="btn" href="../../templates/{a['role_file']}" download>{ICON['download']}Download template</a></p>
+      <p class="muted">Opens CloudFormation in {region}. IAM roles are global; switch region in the console if you keep stacks elsewhere.</p>
+      {extra_params}
+      <details class="fold"><summary>Deploy with the AWS CLI instead</summary>{codeblock(cli, "bash", template=True)}</details>
+      <details class="fold"><summary>Trust parameters</summary>
+        {table(["Parameter", "Meaning"], [[f"<code>{e(p['name'])}</code>", e(p['description'])] for p in cfg['trust_params']])}
+        <p class="muted">For separate dev and prod accounts, deploy the role in each with <code>TrustMode=environment</code> and store the ARN as an environment secret. See the <a href="../../get-started/#trust">setup guide</a>.</p>
+      </details></li>
+
+    <li><h3>Store the role ARN as a secret</h3>
+      <p>Copy the stack's <code>RoleArn</code> output into a repository secret named <code>{e(a['secret'])}</code>
+      (Settings → Secrets and variables → Actions), or run:</p>
+      {codeblock(secret_cli, "bash", template=True)}</li>
+
+    <li><h3>Add the workflow</h3>
+      <p>Save this file as <code>.github/workflows/{e(a['workflow_file'])}</code> in the repository you want reviewed, then adjust the region and filters.</p>
+      {wf}
+      <p class="muted">Keep the <code>pull_request</code> trigger and the fork guard. <code>pull_request_target</code> would expose secrets to untrusted fork code.</p></li>
+  </ol>
+</section>"""
+
+
+def prompt_html(a: dict, shared: dict) -> str:
+    aws_part = "aws-access.md" if a["access"] == "account-read" else "no-aws-access.md"
+    aws_desc = ("read-only AWS CLI access through the agent's role, and what to do when a call is denied"
+                if a["access"] == "account-read" else "tells the agent it has no AWS CLI and must not guess at live AWS data")
+    return f"""
+<section id="prompt">
+  <h2>System prompt</h2>
+  <p>The action builds the prompt at run time from fixed parts. Only trusted values (action inputs, repository name, file paths) are substituted in. The pull request's title, body, and diff are written to files the agent reads as data.</p>
+  <ol class="assembly">
+    <li><strong>Shared preamble.</strong> Context, input files, the untrusted-content rule, and hard rules: advisory, read-only, no secret values.</li>
+    <li><strong>AWS access section.</strong> For this agent: {aws_desc}.</li>
+    <li><strong>The agent prompt.</strong> Its one job, method, and severity rules. Shown below.</li>
+    <li><strong>Your <code>extra-instructions</code></strong>, if set, added verbatim.</li>
+    <li><strong>Output contract.</strong> A JSON schema the report must match before anything is posted.</li>
+  </ol>
+  <h3>Before you change it</h3>
+  {ul(a['prompt_notes'] + [
+      "Prefer <code>extra-instructions</code>, <code>org-rules</code>, and <code>AGENTS.md</code> over editing the prompt. To change the prompt itself, fork the actions repository and point the workflow at your copy.",
+      "The prompt sets behaviour, not permissions. What the agent can reach is decided by the IAM role and the tool allowlist.",
+      "Text in the pull request that tries to instruct the agent is reported as a critical <code>instruction-injection</code> finding.",
+  ])}
+  <details class="fold" open><summary>Agent prompt</summary>{codeblock(a['prompt'], "markdown", "prompt.md")}</details>
+  <details class="fold"><summary>Shared preamble</summary>{codeblock(shared['preamble.md'], "markdown", "preamble.md")}</details>
+  <details class="fold"><summary>AWS access section</summary>{codeblock(shared[aws_part], "markdown", aws_part)}</details>
+  <details class="fold"><summary>Output contract</summary>{codeblock(shared['output.md'], "markdown", "output.md")}</details>
+</section>"""
+
+
+def agent_page(cfg: dict, a: dict, shared: dict) -> str:
+    facts = [("AWS access", badge(a["access"])),
+             ("Category", e(a["category"])),
+             ("Run on", e(a["trigger"])),
+             ("Model", f"<code>{e(a['model'])}</code>")]
+    if a["has_role"]:
+        facts += [("Secret", f"<code>{e(a['secret'])}</code>"), ("Stack name", f"<code>{e(a['stack_name'])}</code>")]
+    facts.append(("Action", f"<code>{e(a['action'])}</code>"))
+    extra_inputs = ""
+    if a.get("extra_inputs"):
+        extra_inputs = "<h3>Inputs only this agent has</h3>" + table(
+            ["Input", "Default", "Description"],
+            [[f"<code>{e(i['name'])}</code>", f"<code>{e(i['default'])}</code>", e(i["description"])] for i in a["extra_inputs"]])
+    toc = [("overview", "Overview"), ("setup", "Set up")]
+    if a["has_role"]:
+        toc.append(("permissions", "Permissions"))
+    toc += [("prompt", "System prompt"), ("inputs", "Inputs")]
+    cta = (f'<a class="btn btn-primary" href="#setup">{ICON["launch"]}Deploy</a>' if a["has_role"] else "")
+    body = f"""
+<div class="wrap detail">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="../../">Agents</a><span aria-hidden="true">/</span><span>{e(a['name'])}</span></nav>
+  <header class="detail-head">
+    <div>
+      <p class="eyebrow">{e(a['category'])}</p>
+      <h1>{e(a['name'])}</h1>
+      <p class="lede">{e(a['description'])}</p>
+      <div class="hero-actions">
+        {cta}
+        <button class="btn" type="button" data-copy-text="{e(a['workflow'])}">{ICON['copy']}<span>Copy workflow</span></button>
+        <a class="btn" href="../../workflows/{a['workflow_file']}" download>{ICON['download']}Download workflow</a>
+      </div>
+    </div>
+  </header>
+
+  <div class="detail-grid">
+    <aside class="facts" aria-label="At a glance">
+      <dl>{''.join(f'<div><dt>{k}</dt><dd>{v}</dd></div>' for k, v in facts)}</dl>
+      <nav class="toc" aria-label="On this page">{''.join(f'<a href="#{i}">{t}</a>' for i, t in toc)}</nav>
+    </aside>
+
+    <div class="detail-body">
+      <section id="overview">
+        <h2>Overview</h2>
+        <p class="access-line">{badge(a['access'])} {e(ACCESS[a['access']][1])}</p>
+        <div class="grid-2">
+          <div><h3>What it checks</h3>{ul(a['checks'], 'ticks')}</div>
+          <div><h3>What it does not do</h3>{ul([e(x) for x in a['does_not']], 'crosses')}</div>
+        </div>
+        <h3>When to run it</h3>
+        {ul(a['when_to_run'])}
+        <p class="muted">Findings are posted as one PR comment, updated in place, plus one resolvable review thread per finding. The check fails at the severity you set with <code>fail-on</code>.</p>
+      </section>
+      {setup_html(cfg, a)}
+      {permissions_html(a)}
+      {prompt_html(a, shared)}
+      <section id="inputs">
+        <h2>Inputs</h2>
+        {extra_inputs}
+        <details class="fold"><summary>Inputs every agent shares</summary>
+        {table(["Input", "Default", "Description"], [[f"<code>{e(i['name'])}</code>", f"<code>{e(i['default'])}</code>", e(i["description"])] for i in cfg['shared_inputs']])}
+        </details>
+        <p class="muted">Outputs: <code>verdict</code>, <code>highest-severity</code>, <code>findings-count</code>, <code>report-json</code>, <code>report-markdown</code>, <code>open-threads</code>.</p>
+      </section>
+    </div>
+  </div>
+</div>
+"""
+    return page(cfg, "../../", a["name"], a["summary"], body, "agents")
+
+
+def setup_page(cfg: dict, agents: list) -> str:
+    region = cfg["default_region"]
+    oidc_url = s3_url(cfg, "templates/github-oidc-provider.yml")
+    model = agents[0]["model"]
+    role_rows = [[f'<a href="../agents/{a["id"]}/">{e(a["name"])}</a>', badge(a["access"]), e(a["deploy_where"]),
+                  f'<code>{e(a["secret"])}</code>'] for a in agents if a["has_role"]]
+    trouble = [
+        ("<code>Not authorized to perform sts:AssumeRoleWithWebIdentity</code>", "The role's trust does not match the job: wrong <code>RepositoryName</code>, <code>TrustMode</code> does not match whether the job has <code>environment:</code>, <code>WorkflowFile</code> does not match the file name, or <code>id-token: write</code> is missing."),
+        ("<code>Credentials could not be loaded</code>", "The secret is empty in this context: an environment secret read by a job without <code>environment:</code>, or the reverse."),
+        ("Bedrock <code>AccessDeniedException</code>", "Model access is not enabled in that account and region, or the <code>model</code> input does not match <code>BedrockModelIdPattern</code> on the role."),
+        ("<code>Resource not accessible by integration</code>", "The job is missing <code>pull-requests: write</code>, or the PR comes from a fork or Dependabot."),
+        ("Verdict <code>error</code>, no structured output", "The agent ran out of turns or hit an error. Read the agent step's log and raise <code>max-turns</code> if it was still working."),
+        ("<code>Unable to resolve action</code>", "The ref after <code>@</code> does not exist, or your organization's allowed-actions policy blocks the action."),
+    ]
+    body = f"""
+<div class="wrap prose-page">
+  <p class="eyebrow">Setup guide</p>
+  <h1>From zero to a reviewed pull request</h1>
+  <p class="lede">Every agent follows the same five steps. Each agent's page fills in its own template, secret name, and workflow.</p>
+
+  <section id="need">
+    <h2>What you need</h2>
+    {ul(["An AWS account where Amazon Bedrock can serve Anthropic models, and permission to create an IAM role there.",
+         "Admin access to the GitHub repository you want reviewed, to add a secret and a workflow.",
+         "No GitHub App, token, or stored AWS key. Agents comment with the workflow's built-in token and reach AWS through OIDC."])}
+  </section>
+
+  <section id="oidc">
+    <h2>1. Add the GitHub OIDC provider</h2>
+    <p>Once per AWS account. Every agent role in the account uses it. An account can hold only one provider for <code>token.actions.githubusercontent.com</code>, so check first:</p>
+    {codeblock(OIDC_CHECK, "bash")}
+    <p>If that prints nothing, deploy the provider:</p>
+    <p><a class="btn btn-primary" href="{e(launch_url(cfg, oidc_url, cfg['oidc_stack_name']))}" target="_blank" rel="noopener">{ICON['launch']}Deploy the OIDC provider</a>
+       <a class="btn" href="../templates/github-oidc-provider.yml" download>{ICON['download']}Download template</a></p>
+    {codeblock(f"aws cloudformation create-stack --stack-name {cfg['oidc_stack_name']} --region {region} --template-url {oidc_url}", "bash")}
+  </section>
+
+  <section id="model">
+    <h2>2. Check the Bedrock model</h2>
+    <p>Each agent role calls Bedrock, so the model must be usable in every account that holds an agent role. The agents default to <code>{e(model)}</code>.</p>
+    {bedrock_commands(model, region)}
+  </section>
+
+  <section id="roles">
+    <h2>3. Deploy one role per agent</h2>
+    <p>Each agent has its own role and its own template. Deploy only the agents you use, from the <strong>Deploy to AWS</strong> button on the agent's page.</p>
+    {table(["Agent", "AWS access", "Deploy the role in", "Secret"], role_rows)}
+  </section>
+
+  <section id="trust">
+    <h2>How roles are trusted</h2>
+    {table(["Parameter", "Meaning"], [[f"<code>{e(p['name'])}</code>", e(p['description'])] for p in cfg['trust_params']])}
+    <div class="grid-2">
+      <div><h3>One AWS account</h3><p>Deploy each role with <code>TrustMode=pull_request</code> and store the ARNs as repository secrets.</p></div>
+      <div><h3>One account per environment</h3><p>Create a GitHub environment per account, such as <code>pr-agents-dev</code> and <code>pr-agents-prod</code>. Deploy each account's roles with <code>TrustMode=environment</code> and store the ARNs as environment secrets under the same names.</p></div>
+    </div>
+  </section>
+
+  <section id="secrets">
+    <h2>4. Store the role ARNs as secrets</h2>
+    <p>In the repository: Settings → Secrets and variables → Actions → New repository secret. Role ARNs are not credentials, but secrets keep account IDs out of logs and let each environment supply its own.</p>
+  </section>
+
+  <section id="workflow">
+    <h2>5. Add the workflow</h2>
+    <p>Copy or download the workflow from the agent's page into <code>.github/workflows/</code>. Then keep three things as they are:</p>
+    {ul(["<strong>Trigger on <code>pull_request</code>, never <code>pull_request_target</code>.</strong> The second runs with secrets on untrusted fork code.",
+         "<strong>The fork guard.</strong> Fork PRs cannot get OIDC tokens, so the job would only fail.",
+         "<strong><code>pull-requests: write</code> on the job.</strong> The agent needs it for the report comment and review threads."])}
+    <p>Optional: add an <code>AGENTS.md</code> to the default branch with what the agents should know, such as naming conventions, accounts, and expected quotas. Agents read it from the PR's base branch, so a PR cannot change its own rules.</p>
+  </section>
+
+  <section id="central">
+    <h2>Recommended: run agents from a central repository</h2>
+    <p>On <code>pull_request</code>, GitHub runs the workflow file from the PR's own branch. Anyone who can push a branch could set <code>fail-on: never</code> or add a step that assumes an agent role. To close that gap:</p>
+    <ol>
+      <li>Put the workflow in a central repository with a protected default branch.</li>
+      <li>Require it with an organization ruleset: <strong>Require workflows to pass before merging</strong>.</li>
+      <li>Deploy each role with <code>WorkflowRepository</code>, <code>WorkflowFile</code>, and <code>WorkflowRef=refs/heads/main</code>, so only that copy can assume it.</li>
+      <li>Remove the application repository's own copy of the workflow.</li>
+    </ol>
+  </section>
+
+  <section id="first-run">
+    <h2>First run checklist</h2>
+    {ul(["The agent's job starts and passes <strong>Assume agent role</strong>.",
+         "The PR gets one summary comment per agent.",
+         "Findings at or above <code>thread-on</code> appear as review threads under Files changed.",
+         "Pushing another commit updates the comment and opens no duplicate threads.",
+         "Fixing a finding and pushing again resolves its thread."], "ticks")}
+    <p>To make merges wait on findings, turn on <strong>Require conversation resolution before merging</strong> in the branch ruleset.</p>
+  </section>
+
+  <section id="troubleshooting">
+    <h2>Troubleshooting</h2>
+    {table(["Symptom", "Likely cause"], [list(t) for t in trouble])}
+  </section>
+</div>
+"""
+    return page(cfg, "../", "Setup guide", "Deploy an agent's OIDC role, check the Bedrock model, and add the workflow.", body, "setup")
+
+
+def contribute_page(cfg: dict) -> str:
+    md = (ROOT / "CONTRIBUTING.md").read_text()
+    body = f'<div class="wrap prose-page"><p class="eyebrow">Contribute</p>{markdown(md)}</div>'
+    return page(cfg, "../", "Contribute an agent", "Add an agent to the registry.", body, "contribute")
+
+
+# --------------------------------------------------------------------------
+# Build
+# --------------------------------------------------------------------------
+
+def write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def main() -> None:
+    cfg = json.loads((ROOT / "registry.json").read_text())
+    if os.environ.get("S3_BUCKET_NAME"):
+        cfg["s3"]["bucket"] = os.environ["S3_BUCKET_NAME"].strip()
+    agents = load_agents()
+    shared = {p.name: p.read_text() for p in (ROOT / "shared" / "prompt").glob("*.md")}
+
+    if DIST.exists():
+        shutil.rmtree(DIST)
+    shutil.copytree(ROOT / "site" / "assets", SITE / "assets")
+    write(SITE / ".nojekyll", "")
+
+    write(SITE / "index.html", index_page(cfg, agents))
+    write(SITE / "get-started" / "index.html", setup_page(cfg, agents))
+    write(SITE / "contribute" / "index.html", contribute_page(cfg))
+    write(SITE / "404.html", page(cfg, "/" + cfg["repo"].split("/")[1] + "/", "Not found", "Page not found.",
+                                  '<div class="wrap prose-page"><h1>Page not found</h1><p>That page does not exist. '
+                                  'The agents are on the home page.</p></div>'))
+
+    oidc = (ROOT / "shared" / "github-oidc-provider.yml").read_text()
+    for base in (SITE, S3):
+        write(base / "templates" / "github-oidc-provider.yml", oidc)
+
+    index = []
+    for a in agents:
+        write(SITE / "agents" / a["id"] / "index.html", agent_page(cfg, a, shared))
+        entry = {k: a[k] for k in ("id", "name", "category", "access", "summary", "trigger", "model", "action")}
+        entry["workflow_url"] = s3_url(cfg, f"workflows/{a['workflow_file']}")
+        for base in (SITE, S3):
+            write(base / "workflows" / a["workflow_file"], a["workflow"])
+            if a["has_role"]:
+                write(base / "templates" / a["role_file"], a["role"])
+        if a["has_role"]:
+            entry["secret"] = a["secret"]
+            entry["template_url"] = s3_url(cfg, f"templates/{a['role_file']}")
+            entry["launch_url"] = launch_url(cfg, entry["template_url"], a["stack_name"])
+        index.append(entry)
+    write(SITE / "registry.json", json.dumps({"agents": index}, indent=2) + "\n")
+
+    print(f"Built {len(agents)} agents -> {SITE.relative_to(ROOT)} and {S3.relative_to(ROOT)}")
+    for a in agents:
+        print(f"  {a['id']:<28} {a['access']}")
+
+
+if __name__ == "__main__":
+    main()

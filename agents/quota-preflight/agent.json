@@ -1,0 +1,37 @@
+{
+  "id": "quota-preflight",
+  "name": "Quota Preflight",
+  "category": "Infrastructure",
+  "access": "account-read",
+  "summary": "Catch AWS service quota limits before a deployment hits them.",
+  "description": "Finds the resources a pull request would create or scale up, maps them to the service quotas they consume, and checks the applied quota and current usage in the target account for headroom. It does nothing else.",
+  "access_summary": "Reads Service Quotas, AWS/Usage CloudWatch metrics, account-limit APIs, and resource counts. No resource configuration, data, or secrets.",
+  "secret": "AWS_PR_AGENT_QUOTA_ROLE_ARN",
+  "trigger": "PRs that change infrastructure",
+  "when_to_run": [
+    "On every pull request that touches infrastructure code: CloudFormation, CDK, SAM, Terraform, Serverless, Helm or Kubernetes manifests.",
+    "Once per target account and region. Use a job matrix with GitHub environments when dev and prod are separate accounts.",
+    "Before the deployment job, so a quota increase can be requested while the PR is still in review."
+  ],
+  "deploy_where": "Every AWS account the agent checks. Bedrock must be usable in that account.",
+  "checks": [
+    "Counts resources the change creates or scales, including loops, count/for_each, and per-AZ fan-out.",
+    "Looks up the applied quota value, falling back to the AWS default only when no applied value exists.",
+    "Reads current usage from AWS/Usage metrics, account-limit APIs, or resource counts.",
+    "Projects utilization and rates it: over the limit is critical, 80% or more is important, 60-80% is a suggestion."
+  ],
+  "does_not": [
+    "Review code quality, security, cost, or naming.",
+    "Check that referenced resources exist.",
+    "Request quota increases. It names the quota code and value to request."
+  ],
+  "prompt_notes": [
+    "Severity thresholds (60% / 80% / over limit) live in the agent prompt. Use <code>extra-instructions</code> to tell it about quotas you have already raised or plan to raise.",
+    "List expected quotas and account layout in the repository's <code>AGENTS.md</code>; the agent reads it from the base branch.",
+    "Quotas it cannot read are reported as <code>unable-to-verify</code> rather than guessed."
+  ],
+  "model_reason": "Mapping resources to quota codes and counting fan-out across IaC dialects needs strong multi-step reasoning.",
+  "model": "us.anthropic.claude-opus-5-5",
+  "action": "grolston/github-actions-agents/.github/actions/quota-preflight@v1",
+  "stack_name": "github-pr-agent-quota-preflight"
+}

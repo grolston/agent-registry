@@ -1,0 +1,38 @@
+{
+  "id": "conventions",
+  "name": "Conventions",
+  "category": "Code quality",
+  "access": "bedrock-only",
+  "summary": "Enforce the conventions your team wrote down in AGENTS.md and org rules.",
+  "description": "Checks a pull request against the conventions written in the repository's AGENTS.md and your organization rules: naming, layout, tagging, required patterns. It enforces only rules you wrote down. With none, it reports nothing.",
+  "access_summary": "No AWS account access. The role can only invoke Claude on Bedrock.",
+  "secret": "AWS_PR_AGENT_CONVENTIONS_ROLE_ARN",
+  "trigger": "Every pull request",
+  "when_to_run": [
+    "On every non-draft pull request, once the repository has an <code>AGENTS.md</code> or you pass <code>org-rules</code>.",
+    "After you have written conventions down. Without written rules the agent passes with an empty report.",
+    "Version organization rules with <code>org-rules-version</code> so reports show which rule set applied."
+  ],
+  "deploy_where": "Any one AWS account with Bedrock. It does not need to be an account you deploy to.",
+  "checks": [
+    "Lists every written rule that could apply to the changed files.",
+    "Checks only code the PR adds or changes.",
+    "Quotes the rule and its source file as evidence.",
+    "Marks ambiguous rules not-applicable instead of guessing."
+  ],
+  "does_not": [
+    "Invent rules or infer them from existing code.",
+    "Enforce general best practice or its own preferences.",
+    "Repeat what a configured formatter or linter already enforces."
+  ],
+  "prompt_notes": [
+    "The rules are the prompt: write them in <code>AGENTS.md</code> on the default branch, stated as mandatory (\"must\") or preferred (\"should\"). Severity follows that wording.",
+    "<code>AGENTS.md</code> is read from the PR's base branch, so a PR cannot rewrite the rules it is judged by.",
+    "Source <code>org-rules</code> from an organization variable or another repository, never from the PR."
+  ],
+  "model_reason": "Matching written rules to a diff precisely, without inventing rules, is the default model's strength.",
+  "model_alt": "us.anthropic.claude-sonnet-5-5",
+  "model": "us.anthropic.claude-opus-5-5",
+  "action": "grolston/github-actions-agents/.github/actions/conventions@v1",
+  "stack_name": "github-pr-agent-conventions"
+}

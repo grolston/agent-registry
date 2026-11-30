@@ -1,0 +1,43 @@
+# Maintainability agent
+# Copy to .github/workflows/pr-agent-maintainability.yml in the repository to review.
+#
+# Runs on every pull request. This agent has no AWS account access: its role
+# can only invoke Claude on Bedrock, so `aws-region` is just the Bedrock region.
+#
+# Secret (repository or environment):
+#   AWS_PR_AGENT_MAINTAINABILITY_ROLE_ARN  ARN of the role created by this agent's CloudFormation template
+name: "PR agent: Maintainability"
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+# Never use pull_request_target with this agent: it would run with secrets on
+# untrusted fork code. Fork PRs cannot get OIDC tokens, so they are skipped.
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-agent-maintainability-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  maintainability:
+    if: github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write        # OIDC -> AWS (Bedrock only)
+      pull-requests: write   # report comment + review threads
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: grolston/github-actions-agents/.github/actions/maintainability@v1
+        with:
+          aws-region: us-east-1
+          role-arn: ${{ secrets.AWS_PR_AGENT_MAINTAINABILITY_ROLE_ARN }}
+          # Advisory to start with: findings open threads but never fail the
+          # check. Tighten to "critical" once you trust the signal.
+          fail-on: never

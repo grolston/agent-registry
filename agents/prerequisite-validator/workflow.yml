@@ -1,0 +1,50 @@
+# Prerequisite Validator agent
+# Copy to .github/workflows/pr-agent-prerequisite-validator.yml in the repository to review.
+#
+# Runs on pull requests that change infrastructure or environment config.
+# Set `target-environment` so the agent resolves the right per-environment
+# values. It checks metadata only and can never read a parameter or secret value.
+#
+# Secret (repository or environment):
+#   AWS_PR_AGENT_PREREQ_ROLE_ARN  ARN of the role created by this agent's CloudFormation template
+name: "PR agent: Prerequisite Validator"
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "infra/**"
+      - "**/*.tf"
+      - "**/*.yml"
+      - "**/*.yaml"
+      - "**/*.json"
+      - "cdk/**"
+
+# Never use pull_request_target with this agent: it would run with secrets on
+# untrusted fork code. Fork PRs cannot get OIDC tokens, so they are skipped.
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-agent-prerequisite-validator-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  prerequisite-validator:
+    if: github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write        # OIDC -> this agent's IAM role
+      pull-requests: write   # report comment + review threads
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: grolston/github-actions-agents/.github/actions/prerequisite-validator@v1
+        with:
+          aws-region: us-east-1
+          target-environment: dev
+          role-arn: ${{ secrets.AWS_PR_AGENT_PREREQ_ROLE_ARN }}
+          fail-on: critical
