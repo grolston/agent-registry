@@ -83,7 +83,7 @@ Parameters:
   MaxSessionDuration:
     Type: Number
     Default: 3600
-    MinValue: 900
+    MinValue: 3600
     MaxValue: 43200
 
   BedrockModelIdPattern:
