@@ -54,7 +54,9 @@ jobs:
           S3_BUCKET_NAME: ${{ secrets.S3_BUCKET_NAME }}
         run: |
           prefix="$(python3 -c "import json; print(json.load(open('registry.json'))['s3']['prefix'].strip('/'))")"
-          aws s3 cp dist/s3/ "s3://${S3_BUCKET_NAME}/${prefix}/" --recursive --content-type text/yaml --no-progress
+          # A secret pasted with a trailing space or newline is not a valid bucket name.
+          bucket="$(printf '%s' "$S3_BUCKET_NAME" | tr -d '[:space:]')"
+          aws s3 cp dist/s3/ "s3://${bucket}/${prefix}/" --recursive --content-type text/yaml --no-progress
 
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
