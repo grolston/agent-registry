@@ -22,6 +22,27 @@ this repository is the catalog.
 | Conventions | Enforce the conventions written in `AGENTS.md` and org rules. | Bedrock only |
 | Workflow Security | Review GitHub Actions changes for unpinned actions, injection, and unsafe triggers. | Bedrock only |
 
+## Prerequisite
+
+Every agent role trusts the IAM identity provider
+`oidc-provider/token.actions.githubusercontent.com`. It must exist in the AWS
+account before you deploy an agent's template. The site's
+[Prerequisites](https://grolston.github.io/agent-registry/prerequisites/)
+page has a one-click template for it.
+
+## Role naming
+
+Each template names its role from the parameters, so the roles follow one
+convention you can match in CloudTrail:
+
+```
+gh-actions-<org>[-<org id>]-<repository>[-<repository id>]-<agent>
+```
+
+The IDs appear only when set. `<agent>` is fixed in each template: `quota`,
+`prereq`, `plan`, `maintain`, `conventions`, or `workflow`. IAM limits role
+names to 64 characters.
+
 ## How it is built
 
 ```

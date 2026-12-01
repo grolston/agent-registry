@@ -32,6 +32,7 @@ registry.json             site config: S3 location, shared inputs, trust paramet
 scripts/build.py          validator and site generator (Python 3.9+, standard library only)
 site/assets/              style.css, app.js, favicon.svg
 CONTRIBUTING.md           rendered as the site's Contribute page
+                          (Prerequisites and About pages are written in scripts/build.py)
 .github/workflows/        ci.yml (pull requests), deploy.yml (main -> S3 and GitHub Pages)
 dist/                     build output, git-ignored; never edit or commit
 ```
@@ -51,7 +52,7 @@ with a message naming the file and field at fault.
 ## Task: add an agent
 
 1. Choose an `<id>`: lowercase letters, digits, hyphens. It names the
-   directory, the stack (`github-pr-agent-<id>`), and the workflow file
+   directory, the default stack name (`github-pr-agent-<id>`), and the workflow file
    (`pr-agent-<id>.yml`).
 2. Decide the access level. This drives everything else:
    - `account-read`: makes read-only AWS CLI calls against an account.
@@ -105,17 +106,32 @@ an agent. A new agent is data only.
 Start from an existing `role.yml`; never write one from scratch. Keep,
 unchanged:
 
-- Every trust parameter (`GitHubOrganization`, `RepositoryName`,
-  `TrustMode`, `GitHubEnvironmentName`, `WorkflowFile`,
-  `WorkflowRepository`, `WorkflowRef`, `OidcProviderArn`, the ID parameters)
-  and the `AssumeRolePolicyDocument` that uses them.
+- Every parameter, its description, and the `AssumeRolePolicyDocument`
+  that uses them.
+- The two parameter groups in `Metadata`, with these exact labels:
+  **Required and Recommended Parameters** (organization name and ID,
+  repository name and ID, trust mode, environment name, and any parameter
+  that scopes this agent's access) and **Optional Advanced Parameters**
+  (everything else). A new parameter goes in one of the two groups and gets
+  a `ParameterLabels` entry.
+- The `RoleName` block. The role name is generated, never a parameter:
+  `gh-actions-<org>[-<org id>]-<repository>[-<repository id>]-<agent>`.
+  The IDs appear only when set, and a `*` in the repository name becomes a
+  hyphen. The build rejects a template with a `RoleName` parameter.
 - The `bedrock-invoke-anthropic` policy.
 - The `deny-data-reads` policy.
-- The `RoleArn` output. Update the secret name in its description.
+- The `RoleArn` and `RoleName` outputs. Update the secret name in the
+  `RoleArn` description.
 
-Change only: the description, the `RoleName` default
-(`github-pr-agent-<id>`), the `pr-agent-role` tag value, and the read
-policy.
+Change only: the description, the agent name at the end of the `RoleName`
+string and in the naming comment, the `pr-agent-role` tag value, and the
+read policy.
+
+The agent name in the role is a short, fixed, lowercase word chosen in the
+template (`quota`, `prereq`, `plan`, `maintain`, `conventions`,
+`workflow`). Keep a new one under 12 characters and unique across agents:
+IAM limits role names to 64 characters, and the organization and
+repository names share that budget.
 
 The read policy (`<id>-read`), for `account-read` agents only:
 
