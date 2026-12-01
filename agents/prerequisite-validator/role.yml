@@ -10,42 +10,109 @@ Description: >-
 # agent inspects; Bedrock (with access to the Anthropic model) must be
 # usable in that account. It can never read secret values or data contents.
 
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: Required and Recommended Parameters }
+        Parameters:
+          - GitHubOrganization
+          - GitHubOrganizationId
+          - RepositoryName
+          - RepositoryId
+          - TrustMode
+          - GitHubEnvironmentName
+      - Label: { default: Optional Advanced Parameters }
+        Parameters:
+          - WorkflowFile
+          - WorkflowRepository
+          - WorkflowRef
+          - BedrockModelIdPattern
+          - OidcProviderArn
+          - MaxSessionDuration
+    ParameterLabels:
+      GitHubOrganization: { default: GitHub organization name }
+      GitHubOrganizationId: { default: GitHub organization ID }
+      RepositoryName: { default: Repository name }
+      RepositoryId: { default: Repository ID }
+      TrustMode: { default: Trust mode }
+      GitHubEnvironmentName: { default: GitHub environment name }
+      WorkflowFile: { default: Workflow file }
+      WorkflowRepository: { default: Central workflow repository }
+      WorkflowRef: { default: Workflow ref }
+      BedrockModelIdPattern: { default: Bedrock model ID pattern }
+      OidcProviderArn: { default: OIDC provider ARN }
+      MaxSessionDuration: { default: Maximum session duration }
+
+# The role is named from the parameters, so every agent role follows one
+# convention you can match in CloudTrail:
+#
+#   gh-actions-<org>[-<org id>]-<repository>[-<repository id>]-prereq
+#
+# The IDs appear only when they are set (not *). A * in the repository name
+# becomes a hyphen. IAM limits role names to 64 characters; the stack fails
+# to create if the combined names are longer.
+
 Parameters:
+
+  # --- Required and Recommended Parameters ---------------------------------
 
   GitHubOrganization:
     Type: String
-    Description: GitHub organization or user that owns the repositories (case sensitive).
+    Description: >-
+      REQUIRED. GitHub organization or user that owns the repository, exactly
+      as it appears in the URL (case sensitive).
     AllowedPattern: "^[A-Za-z0-9-]+$"
+    ConstraintDescription: Letters, digits, and hyphens only.
 
   GitHubOrganizationId:
     Type: String
-    Description: Numeric org ID for the immutable-ID sub claim (gh api /orgs/<org> --jq .id). * matches any.
+    Description: >-
+      RECOMMENDED. Numeric ID of the organization, for repositories that use
+      GitHub's immutable subject claims. Find it with
+      "gh api orgs/<org> --jq .id". Leave * if you do not have it; the role
+      then works whether or not the repository uses immutable subject claims.
     Default: "*"
+    AllowedPattern: "^(\\*|[0-9]+)$"
+    ConstraintDescription: A numeric ID, or * for any.
 
   RepositoryName:
     Type: String
-    Description: Repository allowed to assume the role. * for every repository in the organization.
-    Default: "*"
+    Description: >-
+      REQUIRED. Repository whose pull requests may assume this role, without
+      the organization, e.g. my-app. Use * to trust every repository in the
+      organization.
+    AllowedPattern: "^[A-Za-z0-9._*-]+$"
+    ConstraintDescription: A repository name, or * for every repository.
 
   RepositoryId:
     Type: String
-    Description: Numeric repository ID for the immutable-ID sub claim (gh api /repos/<org>/<repo> --jq .id). * matches any.
+    Description: >-
+      RECOMMENDED. Numeric ID of the repository, for repositories that use
+      GitHub's immutable subject claims. Find it with
+      "gh api repos/<org>/<repo> --jq .id". Leave * if you do not have it.
     Default: "*"
+    AllowedPattern: "^(\\*|[0-9]+)$"
+    ConstraintDescription: A numeric ID, or * for any.
 
   TrustMode:
     Type: String
     Description: >-
-      pull_request = jobs triggered by pull_request events with no
-      `environment:`. environment = only jobs running in GitHubEnvironmentName
-      (role ARN stored as an environment secret, gated by environment
-      protection rules). both = either.
+      Which jobs may assume the role. pull_request = jobs triggered by
+      pull_request events with no "environment:" (role ARN stored as a
+      repository secret). environment = only jobs running in the GitHub
+      environment named below (role ARN stored as an environment secret).
+      both = either.
     Default: pull_request
     AllowedValues: [pull_request, environment, both]
 
   GitHubEnvironmentName:
     Type: String
-    Description: GitHub environment trusted when TrustMode is environment or both.
+    Description: >-
+      GitHub environment trusted when Trust mode is environment or both.
+      Ignored when Trust mode is pull_request.
     Default: pr-agents
+
+  # --- Optional Advanced Parameters ----------------------------------------
 
   WorkflowFile:
     Type: String
@@ -57,35 +124,19 @@ Parameters:
   WorkflowRepository:
     Type: String
     Description: >-
-      Repository that holds WorkflowFile, when the agents run as a required
-      workflow from a central repository (an organization ruleset). Empty =
-      the trusted repository itself. Set this so a pull request can't edit
-      the workflow that assumes the role.
+      Repository that holds the workflow file, when the agents run as a
+      required workflow from a central repository (an organization ruleset).
+      Empty = the trusted repository itself. Set this so a pull request
+      cannot edit the workflow that assumes the role.
     Default: ""
 
   WorkflowRef:
     Type: String
     Description: >-
-      Git ref WorkflowFile must come from (job_workflow_ref claim), e.g.
+      Git ref the workflow file must come from (job_workflow_ref claim), e.g.
       refs/heads/main. * allows any ref, which includes a pull request's own
       edited copy of the workflow.
     Default: "*"
-
-  OidcProviderArn:
-    Type: String
-    Description: GitHub OIDC provider ARN. Empty = this account's token.actions.githubusercontent.com provider.
-    Default: ""
-
-  RoleName:
-    Type: String
-    Default: github-pr-agent-prerequisite-validator
-    AllowedPattern: "^[A-Za-z0-9+=,.@_-]{1,64}$"
-
-  MaxSessionDuration:
-    Type: Number
-    Default: 3600
-    MinValue: 3600
-    MaxValue: 43200
 
   BedrockModelIdPattern:
     Type: String
@@ -95,7 +146,23 @@ Parameters:
       apac.*, global.*).
     Default: anthropic.claude-*
 
+  OidcProviderArn:
+    Type: String
+    Description: >-
+      GitHub OIDC provider ARN. Empty = this account's
+      token.actions.githubusercontent.com provider, which must already exist.
+    Default: ""
+
+  MaxSessionDuration:
+    Type: Number
+    Description: Longest session, in seconds, a job may hold with this role.
+    Default: 3600
+    MinValue: 3600
+    MaxValue: 43200
+
 Conditions:
+  HasOrganizationId: !Not [!Equals ["*", !Ref GitHubOrganizationId]]
+  HasRepositoryId: !Not [!Equals ["*", !Ref RepositoryId]]
   UseCentralWorkflow: !Not [!Equals ["", !Ref WorkflowRepository]]
   UseDefaultProviderArn: !Equals ["", !Ref OidcProviderArn]
   TrustBoth: !Equals [both, !Ref TrustMode]
@@ -106,7 +173,11 @@ Resources:
   AgentRole:
     Type: AWS::IAM::Role
     Properties:
-      RoleName: !Ref RoleName
+      RoleName: !Sub
+        - gh-actions-${GitHubOrganization}${OrganizationIdPart}-${RepositoryPart}${RepositoryIdPart}-prereq
+        - OrganizationIdPart: !If [HasOrganizationId, !Sub "-${GitHubOrganizationId}", ""]
+          RepositoryPart: !Join ["-", !Split ["*", !Ref RepositoryName]]
+          RepositoryIdPart: !If [HasRepositoryId, !Sub "-${RepositoryId}", ""]
       Description: Invoke Claude on Bedrock; metadata-only existence checks for resources referenced by a PR.
       MaxSessionDuration: !Ref MaxSessionDuration
       AssumeRolePolicyDocument:
@@ -262,3 +333,6 @@ Outputs:
   RoleArn:
     Description: Agent role (Bedrock + read-only checks). Store as the AWS_PR_AGENT_PREREQ_ROLE_ARN secret (repository or environment).
     Value: !GetAtt AgentRole.Arn
+  RoleName:
+    Description: Name of the agent role, generated from the organization, repository, and agent.
+    Value: !Ref AgentRole

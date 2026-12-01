@@ -31,13 +31,14 @@
     { "name": "allowed-bots", "default": "\"\"", "description": "Allow bot-authored PRs, e.g. dependabot[bot]." }
   ],
   "trust_params": [
-    { "name": "GitHubOrganization / RepositoryName", "description": "Who may assume the role. RepositoryName=* trusts every repository in the organization." },
+    { "name": "GitHubOrganization / RepositoryName", "description": "Required. Who may assume the role. RepositoryName=* trusts every repository in the organization." },
+    { "name": "GitHubOrganizationId / RepositoryId", "description": "Recommended. Numeric IDs, for repositories that use GitHub's immutable subject claims. * matches any, and works whether or not the repository uses them." },
     { "name": "TrustMode", "description": "pull_request: jobs without environment: (repository secrets). environment: only jobs in GitHubEnvironmentName. both: either." },
     { "name": "GitHubEnvironmentName", "description": "The environment trusted when TrustMode is environment or both." },
     { "name": "WorkflowFile", "description": "Only this workflow file may assume the role, e.g. pr-agent-quota-preflight.yml. * allows any." },
     { "name": "WorkflowRepository / WorkflowRef", "description": "Central repository and ref the workflow must come from, so a pull request cannot edit the workflow that assumes the role." },
     { "name": "BedrockModelIdPattern", "description": "Anthropic model ID pattern the role may invoke. Default anthropic.claude-*." },
-    { "name": "GitHubOrganizationId / RepositoryId", "description": "Numeric IDs, for repositories that use GitHub's immutable-ID token format. * matches any." },
-    { "name": "OidcProviderArn", "description": "Leave empty to use the account's GitHub OIDC provider." }
+    { "name": "OidcProviderArn", "description": "Leave empty to use the account's GitHub OIDC provider." },
+    { "name": "MaxSessionDuration", "description": "Longest session a job may hold, in seconds. Default 3600." }
   ]
 }

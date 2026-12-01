@@ -9,8 +9,10 @@ Description: >-
 Metadata:
   AWS::CloudFormation::Interface:
     ParameterGroups:
-      - Label: { default: OIDC provider }
+      - Label: { default: Optional Advanced Parameters }
         Parameters: [AdditionalAudiences]
+    ParameterLabels:
+      AdditionalAudiences: { default: Additional audiences }
 
 Parameters:
 

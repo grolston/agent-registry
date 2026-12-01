@@ -70,13 +70,19 @@
   function personalize() {
     var org = store("org");
     var repo = store("repo");
+    // One stack per repository: the stack name gets the repository appended.
+    function stackName(base) {
+      return repo ? (base + "-" + repo.replace(/[^A-Za-z0-9-]/g, "-")).slice(0, 128) : base;
+    }
     document.querySelectorAll("code[data-template]").forEach(function (code) {
       code.textContent = code.dataset.template
         .split("{{ORG}}").join(org || "<your-org>")
-        .split("{{REPO}}").join(repo || "<your-repo>");
+        .split("{{REPO}}").join(repo || "<your-repo>")
+        .split("{{STACK}}").join(stackName(code.dataset.stack || ""));
     });
     document.querySelectorAll("a[data-launch]").forEach(function (link) {
-      var url = link.dataset.launch;
+      var base = link.dataset.stack;
+      var url = link.dataset.launch.replace("stackName=" + base, "stackName=" + stackName(base));
       if (org) url += "&param_GitHubOrganization=" + encodeURIComponent(org);
       if (repo) url += "&param_RepositoryName=" + encodeURIComponent(repo);
       link.href = url;

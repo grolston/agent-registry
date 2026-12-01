@@ -42,7 +42,7 @@ AWS account.
    - `account-read`: the agent makes read-only AWS CLI calls against an account.
    - `bedrock-only`: the role exists only to invoke Claude on Bedrock.
    - `none`: the agent needs no AWS role. Leave out `role.yml`; the site shows only the workflow.
-4. **Write the role template.** Start from an existing `role.yml` so it keeps the OIDC trust parameters, the `bedrock-invoke-anthropic` policy, and the `deny-data-reads` policy. Grant only the read actions that match `aws-allowed-tools.txt`.
+4. **Write the role template.** Start from an existing `role.yml` so it keeps the parameter groups, the OIDC trust, the generated role name, the `bedrock-invoke-anthropic` policy, and the `deny-data-reads` policy. Change the agent name at the end of the role name, and grant only the read actions that match `aws-allowed-tools.txt`.
 5. **Write the workflow.** Trigger on `pull_request`, never `pull_request_target`. Keep the fork guard, pin third-party actions to a commit SHA, and read the role ARN from the secret named in `agent.json`.
 6. **Build and check locally.**
 7. **Open a pull request.** CI builds the site and lints the templates.
@@ -108,6 +108,8 @@ actionlint agents/*/workflow.yml
 - **Bedrock limited to Anthropic models**, through `BedrockModelIdPattern`.
 - **Trust limited** to `pull_request` jobs or a named GitHub environment in the named organization and repository.
 - **One role per agent.** Do not reuse another agent's role, even when the permissions match.
+- **Generated role name.** The template names the role `gh-actions-<org>-<org id>-<repository>-<repository id>-<agent>`, so roles can be matched in CloudTrail. The role name is never a parameter.
+- **Two parameter groups.** Required and Recommended Parameters, then Optional Advanced Parameters. Keep the labels as they are.
 
 ## Use an AI assistant
 

@@ -155,8 +155,20 @@ def load_agents() -> list:
             a["role_info"] = parse_role(a["role"])
             if not re.search(r"^  RoleArn:", a["role"], re.M):
                 die(f"{where}/role.yml needs a RoleArn output")
-            if "GitHubOrganization" not in a["role_info"]["params"]:
-                die(f"{where}/role.yml needs the GitHubOrganization parameter")
+            for name in ("GitHubOrganization", "GitHubOrganizationId", "RepositoryName", "RepositoryId"):
+                if name not in a["role_info"]["params"]:
+                    die(f"{where}/role.yml needs the {name} parameter")
+            if "RoleName" in a["role_info"]["params"]:
+                die(f"{where}/role.yml must not take RoleName as a parameter; the name is generated")
+            m = re.search(r"^\s+- (gh-actions-\$\{GitHubOrganization\}\$\{OrganizationIdPart\}-"
+                          r"\$\{RepositoryPart\}\$\{RepositoryIdPart\}-([a-z0-9-]+))$", a["role"], re.M)
+            if not m:
+                die(f"{where}/role.yml must name the role gh-actions-<org>[-<org id>]-<repo>[-<repo id>]-<agent>; "
+                    "copy the RoleName block from an existing template")
+            a["role_agent"] = m.group(2)
+            for group in ("Required and Recommended Parameters", "Optional Advanced Parameters"):
+                if group not in a["role"]:
+                    die(f"{where}/role.yml needs the parameter group '{group}'")
             if a["secret"] not in a["workflow"]:
                 die(f"{where}/workflow.yml does not read the secret {a['secret']}")
             for p in a.get("extra_params", []):
@@ -294,20 +306,24 @@ ICON = {
     "launch": '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 5h5v5M19 5l-8 8M11 7H6a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-5"/></svg>',
     "arrow": '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m0 0-5-5m5 5-5 5"/></svg>',
     "theme": '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg>',
+    "star": '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 4 2.5 5.2 5.7.8-4.1 4 1 5.7L12 17l-5.1 2.7 1-5.7-4.1-4 5.7-.8Z"/></svg>',
+    "fork": '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="7" cy="5.5" r="2"/><circle cx="17" cy="5.5" r="2"/><circle cx="12" cy="18.5" r="2"/><path d="M7 7.5v2a2.5 2.5 0 0 0 2.5 2.5h5A2.5 2.5 0 0 0 17 9.5v-2M12 12v4.5"/></svg>',
     "search": '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></svg>',
 }
 
 
-def codeblock(text: str, lang: str = "text", label: str = "", download: str = "", template: bool = False) -> str:
+def codeblock(text: str, lang: str = "text", label: str = "", download: str = "", template: bool = False,
+              stack: str = "") -> str:
     """A code panel with a copy button and optional download link.
 
     With template=True the text may contain {{ORG}} and {{REPO}}; the page
     script swaps in what the visitor typed.
     """
     text = text.rstrip("\n")
-    shown = text.replace("{{ORG}}", "<your-org>").replace("{{REPO}}", "<your-repo>") if template else text
+    shown = (text.replace("{{ORG}}", "<your-org>").replace("{{REPO}}", "<your-repo>").replace("{{STACK}}", stack)
+             if template else text)
     body = hl_yaml(shown) if lang == "yaml" and not template else e(shown)
-    tpl = f' data-template="{e(text)}"' if template else ""
+    tpl = f' data-template="{e(text)}" data-stack="{e(stack)}"' if template else ""
     dl = (f'<a class="code-btn" href="{e(download)}" download>{ICON["download"]}<span>Download</span></a>'
           if download else "")
     return (f'<div class="code"><div class="code-bar"><span class="code-label">{e(label or lang)}</span>'
@@ -339,6 +355,12 @@ def foundation_id(model_id: str) -> str:
 # Page shell
 # --------------------------------------------------------------------------
 
+def gh_buttons(cfg: dict) -> str:
+    repo = f"https://github.com/{e(cfg['repo'])}"
+    return (f'<a class="btn btn-small" href="{repo}" rel="noopener">{ICON["star"]}Star on GitHub</a> '
+            f'<a class="btn btn-small" href="{repo}/fork" rel="noopener">{ICON["fork"]}Fork</a>')
+
+
 def page(cfg: dict, root: str, title: str, description: str, body: str, active: str = "") -> str:
     def nav(key, href, label):
         cur = ' aria-current="page"' if key == active else ""
@@ -360,12 +382,13 @@ def page(cfg: dict, root: str, title: str, description: str, body: str, active: 
 <a class="skip" href="#main">Skip to content</a>
 <header class="site-header">
   <div class="wrap bar">
-    <a class="brand" href="{root}"><span class="brand-mark" aria-hidden="true"></span>{e(cfg["title"])}</a>
+    <a class="brand" href="{root}"><img class="brand-mark" src="{root}assets/favicon.svg" width="26" height="26" alt="">{e(cfg["title"])}</a>
     <nav aria-label="Main">
       {nav("agents", "", "Agents")}
-      {nav("setup", "get-started/", "Setup guide")}
+      {nav("prereq", "prerequisites/", "Prerequisites")}
       {nav("contribute", "contribute/", "Contribute")}
-      <a href="https://github.com/{e(cfg["repo"])}" rel="noopener">GitHub</a>
+      {nav("about", "about/", "About")}
+      <a class="nav-gh" href="https://github.com/{e(cfg["repo"])}" rel="noopener">GitHub</a>
       <button class="icon-btn" type="button" data-theme-toggle aria-label="Switch between light and dark theme">{ICON["theme"]}</button>
     </nav>
   </div>
@@ -377,7 +400,8 @@ def page(cfg: dict, root: str, title: str, description: str, body: str, active: 
   <div class="wrap">
     <p>Agents run through <a href="https://github.com/{e(cfg["upstream"])}">{e(cfg["upstream"])}</a> and
     <a href="https://github.com/anthropics/claude-code-action">claude-code-action</a> on Amazon Bedrock.</p>
-    <p><a href="{root}contribute/">Contribute an agent</a> · <a href="{root}registry.json">registry.json</a> · <a href="https://github.com/{e(cfg["repo"])}">Source</a></p>
+    <p><a href="{root}about/">About</a> · <a href="{root}contribute/">Contribute an agent</a> · <a href="{root}registry.json">registry.json</a></p>
+    <p class="gh-actions">{gh_buttons(cfg)}</p>
   </div>
 </footer>
 <script src="{root}assets/app.js" defer></script>
@@ -463,19 +487,30 @@ def index_page(cfg: dict, agents: list) -> str:
     body = f"""
 <section class="hero">
   <div class="wrap">
-    <p class="eyebrow">GitHub Actions · Amazon Bedrock · OIDC</p>
-    <h1>Find a review agent.<br>Deploy it in minutes.</h1>
+    <p class="eyebrow">Open source · GitHub Actions · Amazon Bedrock</p>
+    <h1>Review agents for pull requests</h1>
     <p class="lede">{e(cfg['tagline'])}</p>
-    <div class="hero-actions">
-      <a class="btn btn-primary" href="#agents">Browse {len(agents)} agents</a>
-      <a class="btn" href="get-started/">Read the setup guide</a>
+  </div>
+</section>
+
+<section class="wrap">
+  <div class="prereq">
+    <div>
+      <h2>Before you start: set up GitHub OIDC in your AWS account</h2>
+      <p>Every agent role trusts the IAM identity provider <code>oidc-provider/token.actions.githubusercontent.com</code>.
+      It has to exist in the AWS account before you deploy an agent's CloudFormation template, or the role cannot be assumed.
+      You set it up once per account.</p>
+    </div>
+    <div class="prereq-actions">
+      <a class="btn btn-primary" href="prerequisites/#oidc">Set up OIDC{ICON['arrow']}</a>
+      <a class="btn" href="prerequisites/">All prerequisites</a>
     </div>
   </div>
 </section>
 
 <section class="wrap steps-strip" aria-label="How it works">
   <div><span class="num">1</span><h2>Pick an agent</h2><p>Each one does a single job and says exactly what it can read.</p></div>
-  <div><span class="num">2</span><h2>Deploy its role</h2><p>One click opens the agent's CloudFormation template in your AWS account.</p></div>
+  <div><span class="num">2</span><h2>Deploy its role</h2><p>A link opens the agent's CloudFormation template in your AWS account.</p></div>
   <div><span class="num">3</span><h2>Copy the workflow</h2><p>Paste one file into <code>.github/workflows/</code> and open a pull request.</p></div>
 </section>
 
@@ -500,15 +535,6 @@ def index_page(cfg: dict, agents: list) -> str:
     </tbody>
   </table>
   <p class="empty" id="empty" hidden>No agents match. <button type="button" class="link" id="reset">Clear the search</button></p>
-</section>
-
-<section class="wrap principles">
-  <h2>Least privilege, in three layers</h2>
-  <div class="grid-3">
-    <div><h3>One role per agent</h3><p>Each agent has its own IAM role from its own CloudFormation template: Anthropic models on Bedrock, the read APIs that agent needs, and an explicit deny on secret values and data.</p></div>
-    <div><h3>OIDC, no stored keys</h3><p>Roles trust only <code>pull_request</code> jobs or a named GitHub environment in your repository, and can be pinned to a single workflow file in a central repository.</p></div>
-    <div><h3>Read-only tools</h3><p>Claude Code runs with an allowlist of exact read-only commands. No edit, write, or web tools, and nothing that prints credentials.</p></div>
-  </div>
 </section>
 """
     return page(cfg, "", cfg["title"], cfg["tagline"], body, "agents")
@@ -550,6 +576,10 @@ def permissions_html(a: dict) -> str:
 </section>"""
 
 
+def role_pattern(a: dict) -> str:
+    return f"gh-actions-<org>-<org id>-<repository>-<repository id>-{a['role_agent']}"
+
+
 def setup_html(cfg: dict, a: dict) -> str:
     region = cfg["default_region"]
     wf = codeblock(a["workflow"], "yaml", f".github/workflows/{a['workflow_file']}", f"../../workflows/{a['workflow_file']}")
@@ -568,15 +598,18 @@ def setup_html(cfg: dict, a: dict) -> str:
     tpl_url = s3_url(cfg, f"templates/{a['role_file']}")
     oidc_url = s3_url(cfg, "templates/github-oidc-provider.yml")
     extra = "".join(f" ParameterKey={p['name']},ParameterValue=<value>" for p in a.get("extra_params", []))
-    cli = (f"aws cloudformation create-stack --stack-name {a['stack_name']} --region {region} \\\n"
+    cli = (f"aws cloudformation create-stack --stack-name {{{{STACK}}}} --region {region} \\\n"
            f"  --template-url {tpl_url} \\\n"
            f"  --capabilities CAPABILITY_NAMED_IAM \\\n"
-           f"  --parameters ParameterKey=GitHubOrganization,ParameterValue={{{{ORG}}}} ParameterKey=RepositoryName,ParameterValue={{{{REPO}}}} ParameterKey=TrustMode,ParameterValue=pull_request")
+           f"  --parameters ParameterKey=GitHubOrganization,ParameterValue={{{{ORG}}}} ParameterKey=RepositoryName,ParameterValue={{{{REPO}}}} \\\n"
+           f"    ParameterKey=GitHubOrganizationId,ParameterValue=$(gh api orgs/{{{{ORG}}}} --jq .id) \\\n"
+           f"    ParameterKey=RepositoryId,ParameterValue=$(gh api repos/{{{{ORG}}}}/{{{{REPO}}}} --jq .id)")
     if extra:
         cli += " \\\n   " + extra
     secret_cli = (f"gh secret set {a['secret']} --repo {{{{ORG}}}}/{{{{REPO}}}} \\\n"
-                  f"  --body \"$(aws cloudformation describe-stacks --stack-name {a['stack_name']} --region {region} "
+                  f"  --body \"$(aws cloudformation describe-stacks --stack-name {{{{STACK}}}} --region {region} "
                   f"--query \"Stacks[0].Outputs[?OutputKey=='RoleArn'].OutputValue\" --output text)\"")
+    ids_cli = codeblock("gh api orgs/{{ORG}} --jq .id\ngh api repos/{{ORG}}/{{REPO}} --jq .id", "bash", "Find the IDs", template=True)
     extra_params = ""
     if a.get("extra_params"):
         extra_params = "<p>This role also takes:</p>" + ul(
@@ -600,11 +633,12 @@ def setup_html(cfg: dict, a: dict) -> str:
     </div>
   </div>
   <ol class="steps">
-    <li><h3>Add the GitHub OIDC provider <span class="tag">once per AWS account</span></h3>
-      <p>The provider is the trust link between GitHub and the account. Skip this step if the account already has a
-      <code>token.actions.githubusercontent.com</code> provider. This command tells you:</p>
+    <li><h3>Check the prerequisite: GitHub OIDC provider <span class="tag">once per AWS account</span></h3>
+      <p>The role in step 3 trusts <code>oidc-provider/token.actions.githubusercontent.com</code>, so that provider must exist in the
+      account first. This command prints its ARN if it does:</p>
       {codeblock(OIDC_CHECK, "bash")}
-      <p><a class="btn btn-small" href="{e(launch_url(cfg, oidc_url, cfg['oidc_stack_name']))}" target="_blank" rel="noopener">{ICON['launch']}Deploy the OIDC provider</a></p></li>
+      <p><a class="btn btn-small" href="{e(launch_url(cfg, oidc_url, cfg['oidc_stack_name']))}" target="_blank" rel="noopener">{ICON['launch']}Deploy the OIDC provider</a>
+         <a class="btn btn-small" href="../../prerequisites/">All prerequisites</a></p></li>
 
     <li><h3>Check the Bedrock model</h3>
       <p>Recommended model: <code>{e(a['model'])}</code> ({e(model_name(a['model']))}). {e(a['model_reason'])}</p>
@@ -613,21 +647,33 @@ def setup_html(cfg: dict, a: dict) -> str:
 
     <li><h3>Deploy the agent's role</h3>
       <p><strong>Where:</strong> {e(a['deploy_where'])}</p>
-      <p>Sign in to that AWS account, then open the template in CloudFormation. Review the parameters, acknowledge that the stack creates an IAM role, and create it.</p>
-      <p><a class="btn btn-primary" data-launch="{e(launch_url(cfg, tpl_url, a['stack_name']))}" href="{e(launch_url(cfg, tpl_url, a['stack_name']))}" target="_blank" rel="noopener">{ICON['launch']}Deploy to AWS</a>
+      <p>Sign in to that AWS account, then open the template in CloudFormation. Fill in <strong>Required and Recommended Parameters</strong>,
+      leave <strong>Optional Advanced Parameters</strong> at their defaults unless you need them, acknowledge that the stack creates an IAM role, and create it.</p>
+      {table(["Parameter", "What to enter"], [
+          ["GitHub organization name", "Required. The organization or user that owns the repository."],
+          ["Repository name", "Required. The repository to review, without the organization. <code>*</code> trusts every repository in the organization."],
+          ["GitHub organization ID<br>Repository ID", "Recommended. The numeric IDs, for repositories that use GitHub's immutable subject claims. Leave <code>*</code> if you do not have them; the role then works either way."],
+      ])}
+      {ids_cli}
+      <p><a class="btn btn-primary" data-stack="{e(a['stack_name'])}" data-launch="{e(launch_url(cfg, tpl_url, a['stack_name']))}" href="{e(launch_url(cfg, tpl_url, a['stack_name']))}" target="_blank" rel="noopener">{ICON['launch']}Deploy to AWS</a>
          <a class="btn" href="../../templates/{a['role_file']}" download>{ICON['download']}Download template</a></p>
       <p class="muted">Opens CloudFormation in {region}. IAM roles are global; switch region in the console if you keep stacks elsewhere.</p>
+      <p><strong>Role name.</strong> The template names the role for you, so every agent role follows one convention you can match in CloudTrail:</p>
+      {codeblock(role_pattern(a), "text", "Role name")}
+      <p class="muted">The IDs appear only when you set them. A <code>*</code> in the repository name becomes a hyphen. IAM limits role names to 64 characters,
+      so the stack fails to create if your organization and repository names are too long to fit.</p>
       {extra_params}
-      <details class="fold"><summary>Deploy with the AWS CLI instead</summary>{codeblock(cli, "bash", template=True)}</details>
+      <details class="fold"><summary>Deploy with the AWS CLI instead</summary>{codeblock(cli, "bash", template=True, stack=a['stack_name'])}
+        <p class="muted">For a GitHub user account rather than an organization, use <code>gh api users/&lt;user&gt; --jq .id</code> for the first ID.</p></details>
       <details class="fold"><summary>Trust parameters</summary>
         {table(["Parameter", "Meaning"], [[f"<code>{e(p['name'])}</code>", e(p['description'])] for p in cfg['trust_params']])}
-        <p class="muted">For separate dev and prod accounts, deploy the role in each with <code>TrustMode=environment</code> and store the ARN as an environment secret. See the <a href="../../get-started/#trust">setup guide</a>.</p>
+        <p class="muted">For separate dev and prod accounts, deploy the role in each with <code>TrustMode=environment</code> and store the ARN as an environment secret. See the <a href="../../prerequisites/#trust">prerequisites page</a>.</p>
       </details></li>
 
     <li><h3>Store the role ARN as a secret</h3>
       <p>Copy the stack's <code>RoleArn</code> output into a repository secret named <code>{e(a['secret'])}</code>
       (Settings → Secrets and variables → Actions), or run:</p>
-      {codeblock(secret_cli, "bash", template=True)}</li>
+      {codeblock(secret_cli, "bash", template=True, stack=a['stack_name'])}</li>
 
     <li><h3>Add the workflow</h3>
       <p>Save this file as <code>.github/workflows/{e(a['workflow_file'])}</code> in the repository you want reviewed, then adjust the region and filters.</p>
@@ -671,7 +717,7 @@ def agent_page(cfg: dict, a: dict, shared: dict) -> str:
              ("Run on", e(a["trigger"])),
              ("Model", f"<code>{e(a['model'])}</code>")]
     if a["has_role"]:
-        facts += [("Secret", f"<code>{e(a['secret'])}</code>"), ("Stack name", f"<code>{e(a['stack_name'])}</code>")]
+        facts += [("Secret", f"<code>{e(a['secret'])}</code>"), ("Role name", f"<code>{e(role_pattern(a))}</code>")]
     facts.append(("Action", f"<code>{e(a['action'])}</code>"))
     extra_inputs = ""
     if a.get("extra_inputs"):
@@ -742,7 +788,7 @@ def setup_page(cfg: dict, agents: list) -> str:
     role_rows = [[f'<a href="../agents/{a["id"]}/">{e(a["name"])}</a>', badge(a["access"]), e(a["deploy_where"]),
                   f'<code>{e(a["secret"])}</code>'] for a in agents if a["has_role"]]
     trouble = [
-        ("<code>Not authorized to perform sts:AssumeRoleWithWebIdentity</code>", "The role's trust does not match the job: wrong <code>RepositoryName</code>, <code>TrustMode</code> does not match whether the job has <code>environment:</code>, <code>WorkflowFile</code> does not match the file name, or <code>id-token: write</code> is missing."),
+        ("<code>Not authorized to perform sts:AssumeRoleWithWebIdentity</code>", "The account has no GitHub OIDC provider, or the role's trust does not match the job: wrong <code>RepositoryName</code>, <code>TrustMode</code> does not match whether the job has <code>environment:</code>, <code>WorkflowFile</code> does not match the file name, or <code>id-token: write</code> is missing."),
         ("<code>Credentials could not be loaded</code>", "The secret is empty in this context: an environment secret read by a job without <code>environment:</code>, or the reverse."),
         ("Bedrock <code>AccessDeniedException</code>", "Model access is not enabled in that account and region, or the <code>model</code> input does not match <code>BedrockModelIdPattern</code> on the role."),
         ("<code>Resource not accessible by integration</code>", "The job is missing <code>pull-requests: write</code>, or the PR comes from a fork or Dependabot."),
@@ -751,9 +797,9 @@ def setup_page(cfg: dict, agents: list) -> str:
     ]
     body = f"""
 <div class="wrap prose-page">
-  <p class="eyebrow">Setup guide</p>
-  <h1>From zero to a reviewed pull request</h1>
-  <p class="lede">Every agent follows the same five steps. Each agent's page fills in its own template, secret name, and workflow.</p>
+  <p class="eyebrow">Prerequisites</p>
+  <h1>Before you deploy an agent</h1>
+  <p class="lede">Two things must be in place in the AWS account first: the GitHub OIDC identity provider and access to the Claude model on Bedrock. The rest of this page covers what every agent has in common.</p>
 
   <section id="need">
     <h2>What you need</h2>
@@ -763,8 +809,9 @@ def setup_page(cfg: dict, agents: list) -> str:
   </section>
 
   <section id="oidc">
-    <h2>1. Add the GitHub OIDC provider</h2>
-    <p>Once per AWS account. Every agent role in the account uses it. An account can hold only one provider for <code>token.actions.githubusercontent.com</code>, so check first:</p>
+    <h2>Prerequisite 1: the GitHub OIDC provider</h2>
+    <p>Every agent role trusts the IAM identity provider <code>oidc-provider/token.actions.githubusercontent.com</code>. It is how a GitHub Actions job proves who it is to AWS without a stored key. Deploy an agent's template without it and the stack still creates, but no job can assume the role.</p>
+    <p>You need it once per AWS account, and an account can hold only one, so check first:</p>
     {codeblock(OIDC_CHECK, "bash")}
     <p>If that prints nothing, deploy the provider:</p>
     <p><a class="btn btn-primary" href="{e(launch_url(cfg, oidc_url, cfg['oidc_stack_name']))}" target="_blank" rel="noopener">{ICON['launch']}Deploy the OIDC provider</a>
@@ -773,15 +820,16 @@ def setup_page(cfg: dict, agents: list) -> str:
   </section>
 
   <section id="model">
-    <h2>2. Check the Bedrock model</h2>
+    <h2>Prerequisite 2: the Bedrock model</h2>
     <p>Each agent role calls Bedrock, so the model must be usable in every account that holds an agent role. The agents default to <code>{e(model)}</code>.</p>
     {bedrock_commands(model, region)}
   </section>
 
   <section id="roles">
-    <h2>3. Deploy one role per agent</h2>
+    <h2>Then: deploy one role per agent</h2>
     <p>Each agent has its own role and its own template. Deploy only the agents you use, from the <strong>Deploy to AWS</strong> button on the agent's page.</p>
     {table(["Agent", "AWS access", "Deploy the role in", "Secret"], role_rows)}
+    <p>Each template names its role <code>gh-actions-&lt;org&gt;-&lt;org id&gt;-&lt;repository&gt;-&lt;repository id&gt;-&lt;agent&gt;</code>. The IDs appear only when you provide them. Because the name includes the repository, you can deploy the same agent for several repositories in one account; give each stack its own name.</p>
   </section>
 
   <section id="trust">
@@ -794,12 +842,12 @@ def setup_page(cfg: dict, agents: list) -> str:
   </section>
 
   <section id="secrets">
-    <h2>4. Store the role ARNs as secrets</h2>
+    <h2>Store the role ARNs as secrets</h2>
     <p>In the repository: Settings → Secrets and variables → Actions → New repository secret. Role ARNs are not credentials, but secrets keep account IDs out of logs and let each environment supply its own.</p>
   </section>
 
   <section id="workflow">
-    <h2>5. Add the workflow</h2>
+    <h2>Add the workflow</h2>
     <p>Copy or download the workflow from the agent's page into <code>.github/workflows/</code>. Then keep three things as they are:</p>
     {ul(["<strong>Trigger on <code>pull_request</code>, never <code>pull_request_target</code>.</strong> The second runs with secrets on untrusted fork code.",
          "<strong>The fork guard.</strong> Fork PRs cannot get OIDC tokens, so the job would only fail.",
@@ -834,7 +882,55 @@ def setup_page(cfg: dict, agents: list) -> str:
   </section>
 </div>
 """
-    return page(cfg, "../", "Setup guide", "Deploy an agent's OIDC role, check the Bedrock model, and add the workflow.", body, "setup")
+    return page(cfg, "../", "Prerequisites", "Set up the GitHub OIDC provider and Bedrock model access before deploying an agent.", body, "prereq")
+
+
+def about_page(cfg: dict, agents: list) -> str:
+    repo = f"https://github.com/{e(cfg['repo'])}"
+    up = f"https://github.com/{e(cfg['upstream'])}"
+    body = f"""
+<div class="wrap prose-page">
+  <p class="eyebrow">About</p>
+  <h1>About the Agent Registry</h1>
+  <p class="lede">An open source catalog of single-purpose AI review agents for GitHub pull requests. Nothing here is for sale, and there is no hosted service: everything runs in your own GitHub repository and your own AWS account.</p>
+  <p class="gh-actions">{gh_buttons(cfg)}</p>
+
+  <section>
+    <h2>What it is</h2>
+    <p>The registry lists {len(agents)} agents. Each one is a GitHub Action that does one job on a pull request, such as checking service quotas or reviewing workflow security, and posts its findings back to the PR. The agents run Claude on Amazon Bedrock through <a href="https://github.com/anthropics/claude-code-action">claude-code-action</a>.</p>
+    <p>This site exists to make them easy to adopt: find an agent, deploy its IAM role from a CloudFormation template, and copy its workflow file.</p>
+  </section>
+
+  <section>
+    <h2>Two repositories</h2>
+    {ul([f'<a href="{up}">{e(cfg["upstream"])}</a> holds the actions themselves: prompts, scripts, and report handling.',
+         f'<a href="{repo}">{e(cfg["repo"])}</a> holds this catalog: the metadata, role template, and example workflow for each agent, plus the script that builds the site.'])}
+  </section>
+
+  <section>
+    <h2>How the agents are kept to least privilege</h2>
+    {ul(["<strong>One role per agent.</strong> Each agent has its own IAM role from its own CloudFormation template: Anthropic models on Bedrock, the read APIs that agent needs, and an explicit deny on secret values and data.",
+         "<strong>OIDC, no stored keys.</strong> Roles trust only <code>pull_request</code> jobs or a named GitHub environment in your repository, and can be pinned to a single workflow file in a central repository.",
+         "<strong>Read-only tools.</strong> Claude Code runs with an allowlist of exact read-only commands. No edit, write, or web tools, and nothing that prints credentials."])}
+    <p>Every agent's page lists the exact IAM actions its role grants, read from the template you deploy.</p>
+  </section>
+
+  <section>
+    <h2>Use it, change it</h2>
+    <p>Read the templates before you deploy them; they are short. If the agents do not fit how your team works, fork the project and change them. To propose an agent or a fix, open an issue or a pull request.</p>
+    {ul([f'<a href="{repo}/fork">Fork the registry</a> to run your own catalog.',
+         f'<a href="../contribute/">Contribute an agent</a>, with or without an AI assistant.',
+         f'<a href="{repo}/issues">Report a problem</a> or suggest an agent.',
+         f'<a href="{repo}">Star the project</a> if it is useful to you.'])}
+  </section>
+
+  <section>
+    <h2>What it costs</h2>
+    <p>The project is free. Running an agent uses Amazon Bedrock in your AWS account, billed by AWS for the tokens each review consumes, and GitHub Actions minutes in your repository.</p>
+  </section>
+</div>
+"""
+    return page(cfg, "../", "About", "An open source catalog of AI review agents for pull requests.", body, "about")
 
 
 def contribute_page(cfg: dict) -> str:
@@ -865,7 +961,8 @@ def main() -> None:
     write(SITE / ".nojekyll", "")
 
     write(SITE / "index.html", index_page(cfg, agents))
-    write(SITE / "get-started" / "index.html", setup_page(cfg, agents))
+    write(SITE / "prerequisites" / "index.html", setup_page(cfg, agents))
+    write(SITE / "about" / "index.html", about_page(cfg, agents))
     write(SITE / "contribute" / "index.html", contribute_page(cfg))
     write(SITE / "404.html", page(cfg, "/" + cfg["repo"].split("/")[1] + "/", "Not found", "Page not found.",
                                   '<div class="wrap prose-page"><h1>Page not found</h1><p>That page does not exist. '
