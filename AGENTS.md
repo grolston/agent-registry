@@ -96,7 +96,7 @@ an agent. A new agent is data only.
 | `deploy_where` | with a role | Which AWS account the role belongs in. |
 | `model_alt` | no | A lower-cost model ID, offered as an option. |
 | `extra_inputs` | no | List of `{name, default, description}` for action inputs only this agent has. |
-| `extra_params` | no | List of `{name, description}` for CloudFormation parameters only this role has. Each must exist in `role.yml`. |
+| `extra_params` | no | List of `{name, description}` for CloudFormation parameters only this role has. Each must exist in `role.yml`, and each gets an optional field in the page's CloudShell command builder. |
 
 `when_to_run`, `checks`, and `prompt_notes` may use inline HTML such as
 `<code>`. Other fields are escaped.
