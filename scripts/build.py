@@ -494,18 +494,18 @@ def index_page(cfg: dict, agents: list) -> str:
 </section>
 
 <section class="wrap">
-  <div class="prereq">
-    <div>
-      <h2>Before you start: set up GitHub OIDC in your AWS account</h2>
+  <details class="prereq">
+    <summary>Prerequisite: your AWS account needs the GitHub OIDC provider</summary>
+    <div class="prereq-body">
       <p>Every agent role trusts the IAM identity provider <code>oidc-provider/token.actions.githubusercontent.com</code>.
       It has to exist in the AWS account before you deploy an agent's CloudFormation template, or the role cannot be assumed.
       You set it up once per account.</p>
+      <div class="prereq-actions">
+        <a class="btn btn-small btn-primary" href="prerequisites/#oidc">Set up OIDC{ICON['arrow']}</a>
+        <a class="btn btn-small" href="prerequisites/">All prerequisites</a>
+      </div>
     </div>
-    <div class="prereq-actions">
-      <a class="btn btn-primary" href="prerequisites/#oidc">Set up OIDC{ICON['arrow']}</a>
-      <a class="btn" href="prerequisites/">All prerequisites</a>
-    </div>
-  </div>
+  </details>
 </section>
 
 <section class="wrap steps-strip" aria-label="How it works">
@@ -580,6 +580,41 @@ def role_pattern(a: dict) -> str:
     return f"gh-actions-<org>-<org id>-<repository>-<repository id>-{a['role_agent']}"
 
 
+def step(anchor: str, title: str, body: str, tag: str = "") -> str:
+    """One collapsible setup step. Closed until the reader opens it."""
+    tag_html = f' <span class="tag">{tag}</span>' if tag else ""
+    return (f'<li><details class="step" id="{anchor}"><summary><h3>{title}{tag_html}</h3></summary>'
+            f'<div class="step-body">{body}</div></details></li>')
+
+
+def builder_html(cfg: dict, a: dict, tpl_url: str) -> str:
+    """Form that builds a one-line create-stack command in the browser."""
+    extra = "".join(
+        f'<label>{e(p["name"])} <span class="opt">optional</span>'
+        f'<input type="text" data-param="{e(p["name"])}" placeholder="*" autocomplete="off" spellcheck="false"></label>'
+        for p in a.get("extra_params", []))
+    return f"""
+<div class="builder" data-builder data-stack="{e(a['stack_name'])}" data-template-url="{e(tpl_url)}" data-region="{e(cfg['default_region'])}" data-agent="{e(a['role_agent'])}">
+  <h4>Build a command for AWS CloudShell</h4>
+  <p>Enter your values and generate a single command. Paste it into <a href="https://console.aws.amazon.com/cloudshell/home" target="_blank" rel="noopener">AWS CloudShell</a>
+  in the account that should hold the role. It creates the stack, waits for it, and prints the role ARN. The command is built in your browser; nothing is sent anywhere.</p>
+  <div class="fields">
+    <label>GitHub organization name <span class="req">required</span><input type="text" data-field="org" placeholder="your-org" autocomplete="off" spellcheck="false"></label>
+    <label>GitHub organization ID <span class="opt">recommended</span><input type="text" inputmode="numeric" data-field="orgid" placeholder="*" autocomplete="off" spellcheck="false"></label>
+    <label>Repository name <span class="req">required</span><input type="text" data-field="repo" placeholder="your-repo" autocomplete="off" spellcheck="false"></label>
+    <label>Repository ID <span class="opt">recommended</span><input type="text" inputmode="numeric" data-field="repoid" placeholder="*" autocomplete="off" spellcheck="false"></label>
+    {extra}
+  </div>
+  <p class="muted">Leave an ID empty to use <code>*</code>, which works whether or not the repository uses immutable subject claims. Use <code>*</code> as the repository name to trust every repository in the organization.</p>
+  <p><button class="btn btn-primary" type="button" data-generate>Generate command</button></p>
+  <p class="builder-error" data-builder-error role="alert" hidden></p>
+  <div data-builder-output hidden>
+    {codeblock("", "bash", "AWS CloudShell")}
+    <p class="muted" data-builder-role></p>
+  </div>
+</div>"""
+
+
 def setup_html(cfg: dict, a: dict) -> str:
     region = cfg["default_region"]
     wf = codeblock(a["workflow"], "yaml", f".github/workflows/{a['workflow_file']}", f"../../workflows/{a['workflow_file']}")
@@ -589,23 +624,12 @@ def setup_html(cfg: dict, a: dict) -> str:
   <h2>Set up</h2>
   <p class="note"><strong>No AWS role needed.</strong> This agent does not use OIDC or an AWS account. Add the workflow and you are done.</p>
   <ol class="steps">
-    <li><h3>Add the workflow</h3>
-      <p>Save this file as <code>.github/workflows/{e(a['workflow_file'])}</code> in the repository you want reviewed.</p>
-      {wf}</li>
+    {step("step-workflow", "Add the workflow", f"<p>Save this file as <code>.github/workflows/{e(a['workflow_file'])}</code> in the repository you want reviewed.</p>{wf}")}
   </ol>
 </section>"""
 
     tpl_url = s3_url(cfg, f"templates/{a['role_file']}")
     oidc_url = s3_url(cfg, "templates/github-oidc-provider.yml")
-    extra = "".join(f" ParameterKey={p['name']},ParameterValue=<value>" for p in a.get("extra_params", []))
-    cli = (f"aws cloudformation create-stack --stack-name {{{{STACK}}}} --region {region} \\\n"
-           f"  --template-url {tpl_url} \\\n"
-           f"  --capabilities CAPABILITY_NAMED_IAM \\\n"
-           f"  --parameters ParameterKey=GitHubOrganization,ParameterValue={{{{ORG}}}} ParameterKey=RepositoryName,ParameterValue={{{{REPO}}}} \\\n"
-           f"    ParameterKey=GitHubOrganizationId,ParameterValue=$(gh api orgs/{{{{ORG}}}} --jq .id) \\\n"
-           f"    ParameterKey=RepositoryId,ParameterValue=$(gh api repos/{{{{ORG}}}}/{{{{REPO}}}} --jq .id)")
-    if extra:
-        cli += " \\\n   " + extra
     secret_cli = (f"gh secret set {a['secret']} --repo {{{{ORG}}}}/{{{{REPO}}}} \\\n"
                   f"  --body \"$(aws cloudformation describe-stacks --stack-name {{{{STACK}}}} --region {region} "
                   f"--query \"Stacks[0].Outputs[?OutputKey=='RoleArn'].OutputValue\" --output text)\"")
@@ -621,6 +645,51 @@ def setup_html(cfg: dict, a: dict) -> str:
     if a.get("model_alt"):
         alt = (f'<p class="muted">Lower-cost option: set the <code>model</code> input to <code>{e(a["model_alt"])}</code>. '
                f'Run the same checks with that ID first.</p>')
+    launch = e(launch_url(cfg, tpl_url, a['stack_name']))
+    step_oidc = f"""
+      <p>The role in step 3 trusts <code>oidc-provider/token.actions.githubusercontent.com</code>, so that provider must exist in the
+      account first. This command prints its ARN if it does:</p>
+      {codeblock(OIDC_CHECK, "bash")}
+      <p><a class="btn btn-small" href="{e(launch_url(cfg, oidc_url, cfg['oidc_stack_name']))}" target="_blank" rel="noopener">{ICON['launch']}Deploy the OIDC provider</a>
+         <a class="btn btn-small" href="../../prerequisites/">All prerequisites</a></p>"""
+    step_model = f"""
+      <p>Recommended model: <code>{e(a['model'])}</code> ({e(model_name(a['model']))}). {e(a['model_reason'])}</p>
+      {alt}
+      {bedrock_commands(a['model'], region)}"""
+    params_table = table(["Parameter", "What to enter"], [
+        ["GitHub organization name", "Required. The organization or user that owns the repository."],
+        ["Repository name", "Required. The repository to review, without the organization. <code>*</code> trusts every repository in the organization."],
+        ["GitHub organization ID<br>Repository ID", "Recommended. The numeric IDs, for repositories that use GitHub's immutable subject claims. Leave <code>*</code> if you do not have them; the role then works either way."],
+    ])
+    trust_table = table(["Parameter", "Meaning"], [[f"<code>{e(p['name'])}</code>", e(p['description'])] for p in cfg['trust_params']])
+    step_deploy = f"""
+      <p><strong>Where:</strong> {e(a['deploy_where'])}</p>
+      <p>Sign in to that AWS account, then open the template in CloudFormation. Fill in <strong>Required and Recommended Parameters</strong>,
+      leave <strong>Optional Advanced Parameters</strong> at their defaults unless you need them, acknowledge that the stack creates an IAM role, and create it.</p>
+      {params_table}
+      {ids_cli}
+      <p class="muted">For a GitHub user account rather than an organization, use <code>gh api users/&lt;user&gt; --jq .id</code> for the first ID.</p>
+      <p><a class="btn btn-primary" data-stack="{e(a['stack_name'])}" data-launch="{launch}" href="{launch}" target="_blank" rel="noopener">{ICON['launch']}Deploy to AWS</a>
+         <a class="btn" href="../../templates/{a['role_file']}" download>{ICON['download']}Download template</a></p>
+      <p class="muted">Opens CloudFormation in {region}. IAM roles are global; switch region in the console if you keep stacks elsewhere.</p>
+      {builder_html(cfg, a, tpl_url)}
+      <p><strong>Role name.</strong> The template names the role for you, so every agent role follows one convention you can match in CloudTrail:</p>
+      {codeblock(role_pattern(a), "text", "Role name")}
+      <p class="muted">The IDs appear only when you set them. A <code>*</code> in the repository name becomes a hyphen. IAM limits role names to 64 characters,
+      so the stack fails to create if your organization and repository names are too long to fit.</p>
+      {extra_params}
+      <details class="fold"><summary>Trust parameters</summary>
+        {trust_table}
+        <p class="muted">For separate dev and prod accounts, deploy the role in each with <code>TrustMode=environment</code> and store the ARN as an environment secret. See the <a href="../../prerequisites/#trust">prerequisites page</a>.</p>
+      </details>"""
+    step_secret = f"""
+      <p>Copy the stack's <code>RoleArn</code> output into a repository secret named <code>{e(a['secret'])}</code>
+      (Settings → Secrets and variables → Actions), or run:</p>
+      {codeblock(secret_cli, "bash", template=True, stack=a['stack_name'])}"""
+    step_workflow = f"""
+      <p>Save this file as <code>.github/workflows/{e(a['workflow_file'])}</code> in the repository you want reviewed, then adjust the region and filters.</p>
+      {wf}
+      <p class="muted">Keep the <code>pull_request</code> trigger and the fork guard. <code>pull_request_target</code> would expose secrets to untrusted fork code.</p>"""
     return f"""
 <section id="setup">
   <h2>Set up</h2>
@@ -632,53 +701,13 @@ def setup_html(cfg: dict, a: dict) -> str:
       <label>Repository<input type="text" data-field="repo" placeholder="your-repo" autocomplete="off" spellcheck="false"></label>
     </div>
   </div>
+  <p class="muted steps-hint">Open each step as you reach it. <button type="button" class="link" data-steps-toggle>Expand all</button></p>
   <ol class="steps">
-    <li><h3>Check the prerequisite: GitHub OIDC provider <span class="tag">once per AWS account</span></h3>
-      <p>The role in step 3 trusts <code>oidc-provider/token.actions.githubusercontent.com</code>, so that provider must exist in the
-      account first. This command prints its ARN if it does:</p>
-      {codeblock(OIDC_CHECK, "bash")}
-      <p><a class="btn btn-small" href="{e(launch_url(cfg, oidc_url, cfg['oidc_stack_name']))}" target="_blank" rel="noopener">{ICON['launch']}Deploy the OIDC provider</a>
-         <a class="btn btn-small" href="../../prerequisites/">All prerequisites</a></p></li>
-
-    <li><h3>Check the Bedrock model</h3>
-      <p>Recommended model: <code>{e(a['model'])}</code> ({e(model_name(a['model']))}). {e(a['model_reason'])}</p>
-      {alt}
-      {bedrock_commands(a['model'], region)}</li>
-
-    <li><h3>Deploy the agent's role</h3>
-      <p><strong>Where:</strong> {e(a['deploy_where'])}</p>
-      <p>Sign in to that AWS account, then open the template in CloudFormation. Fill in <strong>Required and Recommended Parameters</strong>,
-      leave <strong>Optional Advanced Parameters</strong> at their defaults unless you need them, acknowledge that the stack creates an IAM role, and create it.</p>
-      {table(["Parameter", "What to enter"], [
-          ["GitHub organization name", "Required. The organization or user that owns the repository."],
-          ["Repository name", "Required. The repository to review, without the organization. <code>*</code> trusts every repository in the organization."],
-          ["GitHub organization ID<br>Repository ID", "Recommended. The numeric IDs, for repositories that use GitHub's immutable subject claims. Leave <code>*</code> if you do not have them; the role then works either way."],
-      ])}
-      {ids_cli}
-      <p><a class="btn btn-primary" data-stack="{e(a['stack_name'])}" data-launch="{e(launch_url(cfg, tpl_url, a['stack_name']))}" href="{e(launch_url(cfg, tpl_url, a['stack_name']))}" target="_blank" rel="noopener">{ICON['launch']}Deploy to AWS</a>
-         <a class="btn" href="../../templates/{a['role_file']}" download>{ICON['download']}Download template</a></p>
-      <p class="muted">Opens CloudFormation in {region}. IAM roles are global; switch region in the console if you keep stacks elsewhere.</p>
-      <p><strong>Role name.</strong> The template names the role for you, so every agent role follows one convention you can match in CloudTrail:</p>
-      {codeblock(role_pattern(a), "text", "Role name")}
-      <p class="muted">The IDs appear only when you set them. A <code>*</code> in the repository name becomes a hyphen. IAM limits role names to 64 characters,
-      so the stack fails to create if your organization and repository names are too long to fit.</p>
-      {extra_params}
-      <details class="fold"><summary>Deploy with the AWS CLI instead</summary>{codeblock(cli, "bash", template=True, stack=a['stack_name'])}
-        <p class="muted">For a GitHub user account rather than an organization, use <code>gh api users/&lt;user&gt; --jq .id</code> for the first ID.</p></details>
-      <details class="fold"><summary>Trust parameters</summary>
-        {table(["Parameter", "Meaning"], [[f"<code>{e(p['name'])}</code>", e(p['description'])] for p in cfg['trust_params']])}
-        <p class="muted">For separate dev and prod accounts, deploy the role in each with <code>TrustMode=environment</code> and store the ARN as an environment secret. See the <a href="../../prerequisites/#trust">prerequisites page</a>.</p>
-      </details></li>
-
-    <li><h3>Store the role ARN as a secret</h3>
-      <p>Copy the stack's <code>RoleArn</code> output into a repository secret named <code>{e(a['secret'])}</code>
-      (Settings → Secrets and variables → Actions), or run:</p>
-      {codeblock(secret_cli, "bash", template=True, stack=a['stack_name'])}</li>
-
-    <li><h3>Add the workflow</h3>
-      <p>Save this file as <code>.github/workflows/{e(a['workflow_file'])}</code> in the repository you want reviewed, then adjust the region and filters.</p>
-      {wf}
-      <p class="muted">Keep the <code>pull_request</code> trigger and the fork guard. <code>pull_request_target</code> would expose secrets to untrusted fork code.</p></li>
+    {step("step-oidc", "Check the prerequisite: GitHub OIDC provider", step_oidc, "once per AWS account")}
+    {step("step-model", "Check the Bedrock model", step_model)}
+    {step("step-deploy", "Deploy the agent's role", step_deploy)}
+    {step("step-secret", "Store the role ARN as a secret", step_secret)}
+    {step("step-workflow", "Add the workflow", step_workflow)}
   </ol>
 </section>"""
 
@@ -728,7 +757,7 @@ def agent_page(cfg: dict, a: dict, shared: dict) -> str:
     if a["has_role"]:
         toc.append(("permissions", "Permissions"))
     toc += [("prompt", "System prompt"), ("inputs", "Inputs")]
-    cta = (f'<a class="btn btn-primary" href="#setup">{ICON["launch"]}Deploy</a>' if a["has_role"] else "")
+    cta = (f'<a class="btn btn-primary" href="#step-deploy">{ICON["launch"]}Deploy</a>' if a["has_role"] else "")
     body = f"""
 <div class="wrap detail">
   <nav class="crumbs" aria-label="Breadcrumb"><a href="../../">Agents</a><span aria-hidden="true">/</span><span>{e(a['name'])}</span></nav>

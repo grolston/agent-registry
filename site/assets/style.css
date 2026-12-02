@@ -131,11 +131,12 @@ svg { width: 1.1em; height: 1.1em; fill: none; stroke: currentColor; stroke-widt
 .hero { padding: 64px 0 36px; background: radial-gradient(900px 320px at 12% -10%, var(--accent-soft), transparent 70%); }
 .hero h1 { font-size: clamp(2.1rem, 5.2vw, 3.5rem); font-weight: 700; letter-spacing: -0.035em; line-height: 1.05; margin-bottom: 18px; }
 
-.prereq { display: flex; align-items: center; justify-content: space-between; gap: 20px 32px; flex-wrap: wrap; background: var(--warn-soft); border: 1px solid color-mix(in srgb, var(--warn-text) 28%, transparent); border-radius: var(--radius); padding: 20px 24px; margin-bottom: 20px; }
-.prereq > div:first-child { flex: 1 1 420px; }
-.prereq h2 { font-size: 1.08rem; margin-bottom: 6px; color: var(--ink); }
-.prereq p { margin: 0; color: var(--ink-2); font-size: 0.94rem; max-width: 70ch; }
-.prereq code { background: color-mix(in srgb, var(--surface) 70%, transparent); }
+.prereq { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); margin-bottom: 20px; }
+.prereq > summary { cursor: pointer; padding: 11px 16px; font-size: 0.92rem; font-weight: 500; color: var(--ink-2); list-style-position: inside; }
+.prereq > summary:hover { color: var(--ink); }
+.prereq[open] > summary { border-bottom: 1px solid var(--line); color: var(--ink); }
+.prereq-body { padding: 14px 16px 16px; }
+.prereq-body p { margin: 0 0 14px; color: var(--ink-2); font-size: 0.94rem; max-width: 80ch; }
 .prereq-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .gh-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .site-footer .gh-actions { margin-top: 14px; }
@@ -240,6 +241,32 @@ ol.steps > li:last-child::after { display: none; }
 ol.steps h3 { margin: 0 0 10px; font-size: 1.12rem; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 ol.steps .btn { margin: 0 6px 6px 0; }
 .tag { font: 500 0.74rem var(--sans); letter-spacing: 0; padding: 2px 9px; border-radius: 999px; background: var(--sunken); border: 1px solid var(--line); color: var(--ink-2); }
+.steps-hint { margin-bottom: 20px; }
+ol.steps > li { padding-bottom: 14px; }
+ol.steps > li::after { display: none; }
+details.step { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+details.step > summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer; padding: 14px 18px; list-style: none; border-radius: var(--radius); }
+details.step > summary::-webkit-details-marker { display: none; }
+details.step > summary::after { content: ""; flex: none; width: 9px; height: 9px; border-right: 2px solid var(--ink-3); border-bottom: 2px solid var(--ink-3); transform: rotate(45deg) translateY(-3px); transition: transform 0.15s; }
+details.step[open] > summary::after { transform: rotate(-135deg) translateY(-3px); }
+details.step > summary:hover h3 { color: var(--accent-text); }
+details.step > summary h3 { margin: 0; font-size: 1.05rem; }
+details.step[open] > summary { border-bottom: 1px solid var(--line); border-radius: var(--radius) var(--radius) 0 0; }
+.step-body { padding: 16px 18px 6px; min-width: 0; }
+ol.steps > li::before { top: 9px; }
+
+.builder { border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--bg); padding: 18px 20px 8px; margin: 24px 0; }
+.builder h4 { margin: 0 0 8px; font-size: 1rem; }
+.builder > p { font-size: 0.94rem; color: var(--ink-2); }
+.builder .fields { margin-bottom: 12px; align-items: end; }
+.builder .fields label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.builder .fields input { background: var(--surface); flex: 1 0 100%; }
+.req, .opt { font-weight: 500; font-size: 0.72rem; padding: 1px 6px; border-radius: 5px; }
+.req { background: var(--warn-soft); color: var(--warn-text); }
+.opt { background: var(--sunken); color: var(--ink-3); }
+.builder-error { background: var(--danger-soft); color: var(--danger-text); border-radius: 8px; padding: 10px 14px; overflow-wrap: anywhere; }
+.builder .code pre { white-space: pre-wrap; }
+.builder .code pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
 ol.assembly { padding-left: 1.3em; }
 ol.assembly li { margin-bottom: 8px; }
 
@@ -313,8 +340,10 @@ table.plain td:first-child { color: var(--ink); }
   .bar { flex-wrap: wrap; row-gap: 0; padding-top: 12px; padding-bottom: 6px; min-height: 0; }
   .bar { position: relative; }
   .site-header nav .nav-gh { display: none; }
-  .prereq { padding: 16px; }
-  .prereq-actions .btn { flex: 1 1 auto; justify-content: center; }
+  .step-body { padding: 14px 14px 4px; }
+  details.step > summary { padding: 12px 14px; }
+  ol.steps > li::before { top: 0; }
+  .builder { padding: 14px 14px 4px; }
   .site-header nav { width: 100%; margin: 6px 0 0 -8px; }
   .site-header nav a { padding: 6px 8px; }
   .site-header nav .icon-btn { position: absolute; top: 7px; right: 16px; margin: 0; }
