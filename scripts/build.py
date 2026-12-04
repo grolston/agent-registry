@@ -508,12 +508,6 @@ def index_page(cfg: dict, agents: list) -> str:
   </details>
 </section>
 
-<section class="wrap steps-strip" aria-label="How it works">
-  <div><span class="num">1</span><h2>Pick an agent</h2><p>Each one does a single job and says exactly what it can read.</p></div>
-  <div><span class="num">2</span><h2>Deploy its role</h2><p>A link opens the agent's CloudFormation template in your AWS account.</p></div>
-  <div><span class="num">3</span><h2>Copy the workflow</h2><p>Paste one file into <code>.github/workflows/</code> and open a pull request.</p></div>
-</section>
-
 <section class="wrap" id="agents">
   <div class="section-head">
     <h2>Agents</h2>
@@ -594,10 +588,11 @@ def builder_html(cfg: dict, a: dict, tpl_url: str) -> str:
         f'<input type="text" data-param="{e(p["name"])}" placeholder="*" autocomplete="off" spellcheck="false"></label>'
         for p in a.get("extra_params", []))
     return f"""
-<div class="builder" data-builder data-stack="{e(a['stack_name'])}" data-template-url="{e(tpl_url)}" data-region="{e(cfg['default_region'])}" data-agent="{e(a['role_agent'])}">
-  <h4>Build a command for AWS CloudShell</h4>
-  <p>Enter your values and generate a single command. Paste it into <a href="https://console.aws.amazon.com/cloudshell/home" target="_blank" rel="noopener">AWS CloudShell</a>
-  in the account that should hold the role. It creates the stack, waits for it, and prints the role ARN. The command is built in your browser; nothing is sent anywhere.</p>
+<div class="builder" id="builder" data-builder data-stack="{e(a['stack_name'])}" data-template-url="{e(tpl_url)}" data-region="{e(cfg['default_region'])}" data-agent="{e(a['role_agent'])}">
+  <h3>Your repository</h3>
+  <p>These values fill in the deploy link and the commands in the steps below. They can also build one AWS CLI command that deploys this agent's role
+  with the minimum parameters: paste it into <a href="https://console.aws.amazon.com/cloudshell/home" target="_blank" rel="noopener">AWS CloudShell</a>
+  in the account that should hold the role. Nothing leaves your browser.</p>
   <div class="fields">
     <label>GitHub organization name <span class="req">required</span><input type="text" data-field="org" placeholder="your-org" autocomplete="off" spellcheck="false"></label>
     <label>GitHub organization ID <span class="opt">recommended</span><input type="text" inputmode="numeric" data-field="orgid" placeholder="*" autocomplete="off" spellcheck="false"></label>
@@ -605,12 +600,13 @@ def builder_html(cfg: dict, a: dict, tpl_url: str) -> str:
     <label>Repository ID <span class="opt">recommended</span><input type="text" inputmode="numeric" data-field="repoid" placeholder="*" autocomplete="off" spellcheck="false"></label>
     {extra}
   </div>
-  <p class="muted">Leave an ID empty to use <code>*</code>, which works whether or not the repository uses immutable subject claims. Use <code>*</code> as the repository name to trust every repository in the organization.</p>
-  <p><button class="btn btn-primary" type="button" data-generate>Generate command</button></p>
+  <p class="muted">Find the IDs with <code>gh api orgs/&lt;org&gt; --jq .id</code> and <code>gh api repos/&lt;org&gt;/&lt;repo&gt; --jq .id</code>. Leave an ID empty to use <code>*</code>, which works whether or not the repository uses immutable subject claims. Use <code>*</code> as the repository name to trust every repository in the organization.</p>
+  <p><button class="btn btn-primary" type="button" data-generate>Generate AWS CLI command</button></p>
   <p class="builder-error" data-builder-error role="alert" hidden></p>
   <div data-builder-output hidden>
     {codeblock("", "bash", "AWS CloudShell")}
     <p class="muted" data-builder-role></p>
+    <p class="muted">The command creates the stack, waits for it, and prints the role ARN. First check the prerequisites in steps 1 and 2.</p>
   </div>
 </div>"""
 
@@ -672,7 +668,7 @@ def setup_html(cfg: dict, a: dict) -> str:
       <p><a class="btn btn-primary" data-stack="{e(a['stack_name'])}" data-launch="{launch}" href="{launch}" target="_blank" rel="noopener">{ICON['launch']}Deploy to AWS</a>
          <a class="btn" href="../../templates/{a['role_file']}" download>{ICON['download']}Download template</a></p>
       <p class="muted">Opens CloudFormation in {region}. IAM roles are global; switch region in the console if you keep stacks elsewhere.</p>
-      {builder_html(cfg, a, tpl_url)}
+      <p>Prefer the command line? Use <a href="#builder">the command builder above</a> to get one command for AWS CloudShell.</p>
       <p><strong>Role name.</strong> The template names the role for you, so every agent role follows one convention you can match in CloudTrail:</p>
       {codeblock(role_pattern(a), "text", "Role name")}
       <p class="muted">The IDs appear only when you set them. A <code>*</code> in the repository name becomes a hyphen. IAM limits role names to 64 characters,
@@ -694,13 +690,7 @@ def setup_html(cfg: dict, a: dict) -> str:
 <section id="setup">
   <h2>Set up</h2>
   {account_note}
-  <div class="personalize">
-    <p><strong>Fill in your repository</strong> to complete the deploy link and the commands below. Nothing leaves your browser.</p>
-    <div class="fields">
-      <label>GitHub organization or user<input type="text" data-field="org" placeholder="your-org" autocomplete="off" spellcheck="false"></label>
-      <label>Repository<input type="text" data-field="repo" placeholder="your-repo" autocomplete="off" spellcheck="false"></label>
-    </div>
-  </div>
+  {builder_html(cfg, a, tpl_url)}
   <p class="muted steps-hint">Open each step as you reach it. <button type="button" class="link" data-steps-toggle>Expand all</button></p>
   <ol class="steps">
     {step("step-oidc", "Check the prerequisite: GitHub OIDC provider", step_oidc, "once per AWS account")}
@@ -781,8 +771,8 @@ def agent_page(cfg: dict, a: dict, shared: dict) -> str:
     </aside>
 
     <div class="detail-body">
-      <section id="overview">
-        <h2>Overview</h2>
+      <section>
+        <details class="step overview" id="overview"><summary><h2>Overview</h2></summary><div class="step-body">
         <p class="access-line">{badge(a['access'])} {e(ACCESS[a['access']][1])}</p>
         <div class="grid-2">
           <div><h3>What it checks</h3>{ul(a['checks'], 'ticks')}</div>
@@ -791,6 +781,7 @@ def agent_page(cfg: dict, a: dict, shared: dict) -> str:
         <h3>When to run it</h3>
         {ul(a['when_to_run'])}
         <p class="muted">Findings are posted as one PR comment, updated in place, plus one resolvable review thread per finding. The check fails at the severity you set with <code>fail-on</code>.</p>
+        </div></details>
       </section>
       {setup_html(cfg, a)}
       {permissions_html(a)}

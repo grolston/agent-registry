@@ -200,7 +200,7 @@
   });
 
   // Collapsible setup steps ---------------------------------------------------
-  var steps = document.querySelectorAll("details.step");
+  var steps = document.querySelectorAll("details.step:not(.overview)");
   var stepsToggle = document.querySelector("[data-steps-toggle]");
   if (stepsToggle) {
     stepsToggle.addEventListener("click", function () {
