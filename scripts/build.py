@@ -368,7 +368,7 @@ def page(cfg: dict, root: str, title: str, description: str, body: str, active: 
 
     full_title = title if title == cfg["title"] else f"{title} · {cfg['title']}"
     return f"""<!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -376,7 +376,7 @@ def page(cfg: dict, root: str, title: str, description: str, body: str, active: 
 <meta name="description" content="{e(description)}">
 <link rel="icon" href="{root}assets/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="{root}assets/style.css">
-<script>try{{var t=localStorage.getItem("theme");if(t)document.documentElement.dataset.theme=t}}catch(e){{}}</script>
+<script>try{{var t=localStorage.getItem("theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}}catch(e){{}}</script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
