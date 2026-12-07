@@ -718,7 +718,7 @@ def prompt_html(a: dict, shared: dict) -> str:
   </ol>
   <h3>Before you change it</h3>
   {ul(a['prompt_notes'] + [
-      "Prefer <code>extra-instructions</code>, <code>org-rules</code>, and <code>AGENTS.md</code> over editing the prompt. To change the prompt itself, fork the actions repository and point the workflow at your copy.",
+      "Prefer <code>extra-instructions</code>, <code>org-rules</code>, and <code>AGENTS.md</code> over editing the prompt. To change the prompt itself, fork this repository and point the workflow at your copy.",
       "The prompt sets behaviour, not permissions. What the agent can reach is decided by the IAM role and the tool allowlist.",
       "Text in the pull request that tries to instruct the agent is reported as a critical <code>instruction-injection</code> finding.",
   ])}
@@ -922,7 +922,8 @@ def about_page(cfg: dict, agents: list) -> str:
   <section>
     <h2>One repository</h2>
     <p>Everything is in <a href="{repo}">{e(cfg["repo"])}</a>:</p>
-    {ul(["Each agent's metadata, system prompt, IAM role template, and example workflow.",
+    {ul(["The GitHub Actions that run the agents, in <code>.github/actions/</code>.",
+         "Each agent's metadata, system prompt, IAM role template, and example workflow.",
          "The script that validates the agents and builds this site.",
          "The pipeline that publishes the site and the templates when a change merges."])}
   </section>
@@ -968,11 +969,35 @@ def write(path: Path, text: str) -> None:
     path.write_text(text)
 
 
+def check_actions(cfg: dict, agents: list) -> None:
+    """The actions in .github/actions/ run on copies of the catalog's prompt
+    and tool files. Fail the build when a copy has drifted."""
+    actions = ROOT / ".github" / "actions"
+    pairs = []
+    for a in agents:
+        prefix = f"{cfg['repo']}/.github/actions/"
+        if not a["action"].startswith(prefix):
+            continue  # the action is published from another repository
+        name = a["action"][len(prefix):].split("@")[0]
+        if not (actions / name / "action.yml").is_file():
+            die(f"agents/{a['id']}/agent.json: action '{a['action']}' has no .github/actions/{name}/action.yml")
+        for f in ("prompt.md", "aws-allowed-tools.txt"):
+            pairs.append((ROOT / "agents" / a["id"] / f, actions / name / f))
+    for src in sorted((ROOT / "shared" / "prompt").glob("*.md")) + sorted((ROOT / "shared").glob("*-tools.txt")):
+        pairs.append((src, actions / "_shared" / src.name))
+    for src, copy in pairs:
+        if src.is_file() != copy.is_file():
+            die(f"{src.relative_to(ROOT)} and {copy.relative_to(ROOT)}: one exists without the other")
+        if src.is_file() and src.read_text() != copy.read_text():
+            die(f"{copy.relative_to(ROOT)} differs from {src.relative_to(ROOT)}; they must be identical")
+
+
 def main() -> None:
     cfg = json.loads((ROOT / "registry.json").read_text())
     if os.environ.get("S3_BUCKET_NAME"):
         cfg["s3"]["bucket"] = os.environ["S3_BUCKET_NAME"].strip()
     agents = load_agents()
+    check_actions(cfg, agents)
     shared = {p.name: p.read_text() for p in (ROOT / "shared" / "prompt").glob("*.md")}
 
     if DIST.exists():

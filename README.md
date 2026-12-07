@@ -1,15 +1,15 @@
 # Agent Registry
 
-A static site that catalogs single-purpose AI review agents for GitHub pull
-requests. Find an agent, deploy its least-privilege IAM role with one click,
-and copy its workflow.
+Single-purpose AI review agents for GitHub pull requests, and the static
+site that catalogs them. Find an agent, deploy its least-privilege IAM role
+with one click, and copy its workflow.
 
 **Site:** https://grolston.github.io/agent-registry/
 
 Each agent runs Claude on Amazon Bedrock inside a GitHub Actions job and
-reaches AWS only through its own OIDC role. The actions themselves live in
-[grolston/github-actions-agents](https://github.com/grolston/github-actions-agents);
-this repository is the catalog.
+reaches AWS only through its own OIDC role. The actions are in
+[.github/actions/](.github/actions/); a workflow uses one as
+`grolston/agent-registry/.github/actions/<id>@v1`.
 
 ## Agents
 
@@ -46,11 +46,14 @@ names to 64 characters.
 ## How it is built
 
 ```
-agents/<id>/     agent.json, role.yml, workflow.yml, prompt.md
-shared/          OIDC provider template, shared prompt sections, tool lists
-registry.json    site config: S3 location, shared inputs
-scripts/build.py validator and generator (Python 3.9+, no dependencies)
-site/assets/     CSS and JavaScript
+.github/actions/<id>/       the action a workflow runs: action.yml, prompt, report schema
+.github/actions/_shared/    prompt sections, tool lists, and scripts every action uses
+agents/<id>/                agent.json, role.yml, workflow.yml, prompt.md
+shared/                     OIDC provider template, shared prompt sections, tool lists
+registry.json               site config: S3 location, shared inputs
+scripts/build.py            validator and site generator (Python 3.9+, no dependencies)
+scripts/generate_actions.py writes each action.yml from scripts/action.template.yml
+site/assets/                CSS and JavaScript
 ```
 
 Build and preview:
@@ -64,13 +67,28 @@ python3 -m http.server --directory dist/site 8000
 ```
 
 The build validates every agent, then writes `dist/site/` (the site) and
-`dist/s3/` (CloudFormation templates and workflow files).
+`dist/s3/` (CloudFormation templates and workflow files). It also fails when
+a prompt or tool list in `.github/actions/` differs from its copy in
+`agents/` or `shared/`.
+
+After changing `scripts/action.template.yml` or an action's `agent.json`,
+regenerate the actions:
+
+```bash
+python3 scripts/generate_actions.py
+```
+
+## Releases
+
+Workflows pin the actions to the `v1` tag. Changes to `.github/actions/`
+reach users only when that tag moves, so merging to `main` does not change
+what runs in other repositories.
 
 ## Deployment
 
 On every push to `main`, [deploy.yml](.github/workflows/deploy.yml):
 
-1. Lints the CloudFormation templates and builds the site.
+1. Lints the CloudFormation templates, checks the generated actions, and builds the site.
 2. Assumes `S3_DELIVERY_ROLE_ARN` through OIDC and copies `dist/s3/` to
    `s3://<S3_BUCKET_NAME>/agent-registry/`.
 3. Publishes `dist/site/` to GitHub Pages.

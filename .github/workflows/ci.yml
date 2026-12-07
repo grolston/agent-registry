@@ -24,5 +24,8 @@ jobs:
       - name: Lint CloudFormation templates
         run: pipx run cfn-lint agents/*/role.yml shared/github-oidc-provider.yml
 
+      - name: Check generated actions are up to date
+        run: python3 scripts/generate_actions.py --check
+
       - name: Build site
         run: python3 scripts/build.py

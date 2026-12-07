@@ -1,0 +1,8 @@
+{
+  "title": "Prerequisite Validator",
+  "description": "Checks that SSM parameters, secrets, hard-coded resource IDs/ARNs, and exports referenced by the change exist in the target account (metadata only).",
+  "icon": "check-square",
+  "aws_cli": true,
+  "role_template": "agents/prerequisite-validator/role.yml",
+  "inputs": []
+}

@@ -36,7 +36,13 @@ AWS account.
 
 ## Steps
 
-1. **Build the action.** The action itself lives in [grolston/github-actions-agents](https://github.com/grolston/github-actions-agents). Add it there first, following that repository's guide, or point `action` in `agent.json` at your own published action.
+1. **Build the action.** Create `.github/actions/<id>/` by copying the closest existing action, then:
+   - edit its `agent.json`: `title`, `description`, `icon`, `aws_cli` (`true` when the agent calls the AWS CLI), `role_template` (`agents/<id>/role.yml`), and `inputs`;
+   - write `prompt.md`, and `aws-allowed-tools.txt` when `aws_cli` is `true`;
+   - adjust `schema.json`, the report contract, if the agent's findings need different categories;
+   - run `python3 scripts/generate_actions.py` to write `action.yml`. Never edit `action.yml` by hand: it comes from `scripts/action.template.yml`.
+
+   `prompt.md` and `aws-allowed-tools.txt` also sit in `agents/<id>/`. The two copies must be identical; the build fails when they differ.
 2. **Add the agent directory** with the files above.
 3. **Pick the access level** in `agent.json`:
    - `account-read`: the agent makes read-only AWS CLI calls against an account.
@@ -45,7 +51,7 @@ AWS account.
 4. **Write the role template.** Start from an existing `role.yml` so it keeps the parameter groups, the OIDC trust, the generated role name, the `bedrock-invoke-anthropic` policy, and the `deny-data-reads` policy. Change the agent name at the end of the role name, and grant only the read actions that match `aws-allowed-tools.txt`.
 5. **Write the workflow.** Trigger on `pull_request`, never `pull_request_target`. Keep the fork guard, pin third-party actions to a commit SHA, and read the role ARN from the secret named in `agent.json`.
 6. **Build and check locally.**
-7. **Open a pull request.** CI builds the site and lints the templates.
+7. **Open a pull request.** CI builds the site, lints the templates, and checks that every `action.yml` is up to date.
 
 ## agent.json
 
@@ -60,7 +66,7 @@ AWS account.
   "access_summary": "What the role can and cannot do.",
   "secret": "AWS_PR_AGENT_IAM_POLICY_ROLE_ARN",
   "stack_name": "github-pr-agent-iam-policy-review",
-  "action": "grolston/github-actions-agents/.github/actions/iam-policy-review@v1",
+  "action": "grolston/agent-registry/.github/actions/iam-policy-review@v1",
   "trigger": "PRs that change IAM policies",
   "when_to_run": ["When and where the workflow should run."],
   "deploy_where": "Which AWS account the role belongs in.",

@@ -32,6 +32,6 @@
   ],
   "model_reason": "Exploit-path reasoning across triggers, permissions, and expressions warrants the strongest model.",
   "model": "us.anthropic.claude-opus-5-5",
-  "action": "grolston/github-actions-agents/.github/actions/workflow-security@v1",
+  "action": "grolston/agent-registry/.github/actions/workflow-security@v1",
   "stack_name": "github-pr-agent-workflow-security"
 }

@@ -33,6 +33,6 @@
   "model_reason": "Matching written rules to a diff precisely, without inventing rules, is the default model's strength.",
   "model_alt": "us.anthropic.claude-sonnet-5-5",
   "model": "us.anthropic.claude-opus-5-5",
-  "action": "grolston/github-actions-agents/.github/actions/conventions@v1",
+  "action": "grolston/agent-registry/.github/actions/conventions@v1",
   "stack_name": "github-pr-agent-conventions"
 }
