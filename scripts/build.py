@@ -559,156 +559,242 @@ def permissions_html(a: dict) -> str:
                  + '<p class="muted">The IAM role is the real boundary. This list keeps the agent from trying anything else.</p></details>')
     elif a["access"] == "bedrock-only":
         tools = '<p class="note">This agent gets no AWS CLI tools at all. Any <code>aws</code> command it tries is denied before it runs.</p>'
-    return f"""
-<section id="permissions">
-  <h2>Permissions</h2>
+    body = f"""
   <p>{e(a['access_summary'])} The list below is read from the CloudFormation template, so it is exactly what the role grants.</p>
   {''.join(blocks)}
   {deny_html}
   {tools}
-  <p class="muted">Trust: only <code>sts:AssumeRoleWithWebIdentity</code> from GitHub's OIDC provider, for <code>pull_request</code> jobs or a named environment in the organization and repository you set.</p>
-</section>"""
+  <p class="muted">Trust: only <code>sts:AssumeRoleWithWebIdentity</code> from GitHub's OIDC provider, for <code>pull_request</code> jobs or a named environment in the organization and repository you set.</p>"""
+    return f'<section>{panel("permissions", "Permissions", body)}</section>'
 
 
 def role_pattern(a: dict) -> str:
     return f"gh-actions-<org>-<org id>-<repository>-<repository id>-{a['role_agent']}"
 
 
-def step(anchor: str, title: str, body: str, tag: str = "") -> str:
-    """One collapsible setup step. Closed until the reader opens it."""
+def panel(anchor: str, title: str, body: str, tag: str = "", level: int = 2, cls: str = "") -> str:
+    """A collapsible panel. Closed until the reader opens it."""
     tag_html = f' <span class="tag">{tag}</span>' if tag else ""
-    return (f'<li><details class="step" id="{anchor}"><summary><h3>{title}{tag_html}</h3></summary>'
-            f'<div class="step-body">{body}</div></details></li>')
+    extra = f" {cls}" if cls else ""
+    return (f'<details class="step{extra}" id="{anchor}"><summary><h{level}>{title}{tag_html}</h{level}></summary>'
+            f'<div class="step-body">{body}</div></details>')
 
 
-def builder_html(cfg: dict, a: dict, tpl_url: str) -> str:
-    """Form that builds a one-line create-stack command in the browser."""
-    extra = "".join(
-        f'<label>{e(p["name"])} <span class="opt">optional</span>'
-        f'<input type="text" data-param="{e(p["name"])}" placeholder="*" autocomplete="off" spellcheck="false"></label>'
-        for p in a.get("extra_params", []))
+def stage(anchor: str, number: int, title: str, lead: str, body: str) -> str:
+    """One of the numbered things the reader came to do. Always open."""
     return f"""
-<div class="builder" id="builder" data-builder data-stack="{e(a['stack_name'])}" data-template-url="{e(tpl_url)}" data-region="{e(cfg['default_region'])}" data-agent="{e(a['role_agent'])}">
-  <h3>Your repository</h3>
-  <p>These values fill in the deploy link and the commands in the steps below. They can also build one AWS CLI command that deploys this agent's role
-  with the minimum parameters: paste it into <a href="https://console.aws.amazon.com/cloudshell/home" target="_blank" rel="noopener">AWS CloudShell</a>
-  in the account that should hold the role. Nothing leaves your browser.</p>
-  <div class="fields">
-    <label>GitHub organization name <span class="req">required</span><input type="text" data-field="org" placeholder="your-org" autocomplete="off" spellcheck="false"></label>
-    <label>GitHub organization ID <span class="opt">recommended</span><input type="text" inputmode="numeric" data-field="orgid" placeholder="*" autocomplete="off" spellcheck="false"></label>
-    <label>Repository name <span class="req">required</span><input type="text" data-field="repo" placeholder="your-repo" autocomplete="off" spellcheck="false"></label>
-    <label>Repository ID <span class="opt">recommended</span><input type="text" inputmode="numeric" data-field="repoid" placeholder="*" autocomplete="off" spellcheck="false"></label>
-    {extra}
-  </div>
-  <p class="muted">Find the IDs with <code>gh api orgs/&lt;org&gt; --jq .id</code> and <code>gh api repos/&lt;org&gt;/&lt;repo&gt; --jq .id</code>. Leave an ID empty to use <code>*</code>, which works whether or not the repository uses immutable subject claims. Use <code>*</code> as the repository name to trust every repository in the organization.</p>
-  <p><button class="btn btn-primary" type="button" data-generate>Generate AWS CLI command</button></p>
-  <p class="builder-error" data-builder-error role="alert" hidden></p>
-  <div data-builder-output hidden>
-    {codeblock("", "bash", "AWS CloudShell")}
-    <p class="muted" data-builder-role></p>
-    <p class="muted">The command creates the stack, waits for it, and prints the role ARN. First check the prerequisites in steps 1 and 2.</p>
-  </div>
-</div>"""
+<section class="stage" id="{anchor}">
+  <h2><span class="stage-num" aria-hidden="true">{number}</span>{title}</h2>
+  <p class="stage-lead">{lead}</p>
+  {body}
+</section>"""
+
+
+def agent_prompt(cfg: dict, a: dict) -> str:
+    """Text a reader pastes into a coding agent to set this agent up in their repository."""
+    site = cfg["site_url"].rstrip("/")
+    wf_path = f".github/workflows/{a['workflow_file']}"
+    lines = [
+        f"Set up the \"{a['name']}\" pull request review agent in the GitHub repository {{{{ORG}}}}/{{{{REPO}}}}.",
+        f"Reference page: {site}/agents/{a['id']}/",
+        "",
+        f"1. Download {site}/workflows/{a['workflow_file']} and save it as {wf_path}.",
+        "2. In that file, set `aws-region` (and `target-environment`, if present) to the values I give you. "
+        "Ask me if I have not said. Adjust `paths:` to where this repository keeps the files the agent should review.",
+        "3. Leave everything else as it is: the `pull_request` trigger, the fork guard in `if:`, the `permissions` blocks, "
+        "and the pinned action versions. Never change the trigger to `pull_request_target`.",
+    ]
+    if a["has_role"]:
+        lines += [
+            f"4. The workflow reads an IAM role ARN from the repository secret {a['secret']}. "
+            f"Run `gh secret list --repo {{{{ORG}}}}/{{{{REPO}}}}` to check it exists.",
+            f"   If it is missing, stop and tell me to deploy the role from {site}/agents/{a['id']}/#deploy-role, "
+            f"then set the secret with `gh secret set {a['secret']} --repo {{{{ORG}}}}/{{{{REPO}}}}`. "
+            "Do not write the ARN into the workflow file.",
+            "5. Commit the workflow on a new branch and open a pull request. Do not push to the default branch.",
+            "6. Tell me what you changed and anything I still have to do by hand.",
+        ]
+    else:
+        lines += [
+            "4. Commit the workflow on a new branch and open a pull request. Do not push to the default branch.",
+            "5. Tell me what you changed and anything I still have to do by hand.",
+        ]
+    return "\n".join(lines)
+
+
+def repo_stage(cfg: dict, a: dict, number: int) -> str:
+    region = cfg["default_region"]
+    wf = codeblock(a["workflow"], "yaml", f".github/workflows/{a['workflow_file']}", f"../../workflows/{a['workflow_file']}")
+    prompt = codeblock(agent_prompt(cfg, a), "text", "Setup prompt", template=True)
+    by_agent = f"""
+  <div class="card">
+    <h3>Let a coding agent do it</h3>
+    <p>Open your repository in a coding agent such as Claude Code and paste this prompt. It adds the workflow on a branch and opens a pull request.
+    It uses the organization and repository you entered above.</p>
+    {prompt}
+    <p class="muted">Read the pull request before you merge it, as you would any other.</p>
+  </div>"""
+    steps = []
+    if a["has_role"]:
+        secret_cli = (f"gh secret set {a['secret']} --repo {{{{ORG}}}}/{{{{REPO}}}} \\\n"
+                      f"  --body \"$(aws cloudformation describe-stacks --stack-name {{{{STACK}}}} --region {region} "
+                      f"--query \"Stacks[0].Outputs[?OutputKey=='RoleArn'].OutputValue\" --output text)\"")
+        steps.append(f"""
+    <li><h4>Store the role ARN as a secret</h4>
+      <p>Copy the stack's <code>RoleArn</code> output into a repository secret named <code>{e(a['secret'])}</code>
+      (Settings → Secrets and variables → Actions), or run:</p>
+      {codeblock(secret_cli, "bash", template=True, stack=a['stack_name'])}</li>""")
+    steps.append(f"""
+    <li><h4>Add the workflow</h4>
+      <p>Save this file as <code>.github/workflows/{e(a['workflow_file'])}</code>, then adjust the region and the <code>paths:</code> filter.</p>
+      {wf}
+      <p class="muted">Keep the <code>pull_request</code> trigger and the fork guard. <code>pull_request_target</code> would expose secrets to untrusted fork code.</p></li>""")
+    steps.append("""
+    <li><h4>Open a pull request</h4>
+      <p>The agent runs on the next pull request that matches the workflow's filters and posts its report as a comment.</p></li>""")
+    by_hand = f"""
+  <div class="card">
+    <h3>Or do it by hand</h3>
+    <ol class="substeps">{''.join(steps)}
+    </ol>
+  </div>"""
+    return stage("setup-repo", number, "Set up the agent in your repository",
+                 "Do this in the repository you want reviewed.", by_agent + by_hand)
 
 
 def setup_html(cfg: dict, a: dict) -> str:
     region = cfg["default_region"]
-    wf = codeblock(a["workflow"], "yaml", f".github/workflows/{a['workflow_file']}", f"../../workflows/{a['workflow_file']}")
     if not a["has_role"]:
-        return f"""
-<section id="setup">
-  <h2>Set up</h2>
-  <p class="note"><strong>No AWS role needed.</strong> This agent does not use OIDC or an AWS account. Add the workflow and you are done.</p>
-  <ol class="steps">
-    {step("step-workflow", "Add the workflow", f"<p>Save this file as <code>.github/workflows/{e(a['workflow_file'])}</code> in the repository you want reviewed.</p>{wf}")}
-  </ol>
-</section>"""
+        note = ('<p class="note"><strong>No AWS role needed.</strong> This agent does not use OIDC or an AWS account. '
+                'Add the workflow and you are done.</p>')
+        fields = """
+<div class="card">
+  <h3>Your repository</h3>
+  <div class="fields">
+    <label>GitHub organization name<input type="text" data-field="org" placeholder="your-org" autocomplete="off" spellcheck="false"></label>
+    <label>Repository name<input type="text" data-field="repo" placeholder="your-repo" autocomplete="off" spellcheck="false"></label>
+  </div>
+</div>"""
+        return note + fields + repo_stage(cfg, a, 1)
 
     tpl_url = s3_url(cfg, f"templates/{a['role_file']}")
     oidc_url = s3_url(cfg, "templates/github-oidc-provider.yml")
-    secret_cli = (f"gh secret set {a['secret']} --repo {{{{ORG}}}}/{{{{REPO}}}} \\\n"
-                  f"  --body \"$(aws cloudformation describe-stacks --stack-name {{{{STACK}}}} --region {region} "
-                  f"--query \"Stacks[0].Outputs[?OutputKey=='RoleArn'].OutputValue\" --output text)\"")
-    ids_cli = codeblock("gh api orgs/{{ORG}} --jq .id\ngh api repos/{{ORG}}/{{REPO}} --jq .id", "bash", "Find the IDs", template=True)
-    extra_params = ""
-    if a.get("extra_params"):
-        extra_params = "<p>This role also takes:</p>" + ul(
-            [f"<code>{e(p['name'])}</code>: {e(p['description'])}" for p in a["extra_params"]])
-    account_note = ("<p class=\"note\"><strong>No AWS account access.</strong> This agent reviews code only. "
-                    "It still needs a role, because Claude runs on Bedrock through it, but that role can do nothing else. "
-                    "Deploy it once, in any account with Bedrock.</p>" if a["access"] == "bedrock-only" else "")
+    launch = e(launch_url(cfg, tpl_url, a['stack_name']))
+
+    # Prerequisite checks ---------------------------------------------------
     alt = ""
     if a.get("model_alt"):
         alt = (f'<p class="muted">Lower-cost option: set the <code>model</code> input to <code>{e(a["model_alt"])}</code>. '
                f'Run the same checks with that ID first.</p>')
-    launch = e(launch_url(cfg, tpl_url, a['stack_name']))
-    step_oidc = f"""
-      <p>The role in step 3 trusts <code>oidc-provider/token.actions.githubusercontent.com</code>, so that provider must exist in the
+    check_oidc = f"""
+      <p>The agent's role trusts <code>oidc-provider/token.actions.githubusercontent.com</code>, so that provider must exist in the
       account first. This command prints its ARN if it does:</p>
       {codeblock(OIDC_CHECK, "bash")}
       <p><a class="btn btn-small" href="{e(launch_url(cfg, oidc_url, cfg['oidc_stack_name']))}" target="_blank" rel="noopener">{ICON['launch']}Deploy the OIDC provider</a>
          <a class="btn btn-small" href="../../prerequisites/">All prerequisites</a></p>"""
-    step_model = f"""
+    check_model = f"""
       <p>Recommended model: <code>{e(a['model'])}</code> ({e(model_name(a['model']))}). {e(a['model_reason'])}</p>
       {alt}
       {bedrock_commands(a['model'], region)}"""
+    prereqs = panel("prerequisites", "Prerequisite checks", f"""
+      <p>Both are done once per AWS account. Skip this if the account already runs another agent from this registry.</p>
+      {panel("step-oidc", "GitHub OIDC provider", check_oidc, "once per AWS account", level=3)}
+      {panel("step-model", "Bedrock model access", check_model, level=3)}""")
+
+    # Stage 1: the role -----------------------------------------------------
+    account_note = ("<p class=\"note\"><strong>No AWS account access.</strong> This agent reviews code only. "
+                    "It still needs a role, because Claude runs on Bedrock through it, but that role can do nothing else. "
+                    "Deploy it once, in any account with Bedrock.</p>" if a["access"] == "bedrock-only" else "")
+    extra = "".join(
+        f'<label>{e(p["name"])} <span class="opt">optional</span>'
+        f'<input type="text" data-param="{e(p["name"])}" placeholder="*" autocomplete="off" spellcheck="false"></label>'
+        for p in a.get("extra_params", []))
+    extra_params = ""
+    if a.get("extra_params"):
+        extra_params = "<p>This role also takes:</p>" + ul(
+            [f"<code>{e(p['name'])}</code>: {e(p['description'])}" for p in a["extra_params"]])
     params_table = table(["Parameter", "What to enter"], [
         ["GitHub organization name", "Required. The organization or user that owns the repository."],
         ["Repository name", "Required. The repository to review, without the organization. <code>*</code> trusts every repository in the organization."],
         ["GitHub organization ID<br>Repository ID", "Recommended. The numeric IDs, for repositories that use GitHub's immutable subject claims. Leave <code>*</code> if you do not have them; the role then works either way."],
     ])
     trust_table = table(["Parameter", "Meaning"], [[f"<code>{e(p['name'])}</code>", e(p['description'])] for p in cfg['trust_params']])
-    step_deploy = f"""
-      <p><strong>Where:</strong> {e(a['deploy_where'])}</p>
-      <p>Sign in to that AWS account, then open the template in CloudFormation. Fill in <strong>Required and Recommended Parameters</strong>,
-      leave <strong>Optional Advanced Parameters</strong> at their defaults unless you need them, acknowledge that the stack creates an IAM role, and create it.</p>
-      {params_table}
-      {ids_cli}
-      <p class="muted">For a GitHub user account rather than an organization, use <code>gh api users/&lt;user&gt; --jq .id</code> for the first ID.</p>
-      <p><a class="btn btn-primary" data-stack="{e(a['stack_name'])}" data-launch="{launch}" href="{launch}" target="_blank" rel="noopener">{ICON['launch']}Deploy to AWS</a>
-         <a class="btn" href="../../templates/{a['role_file']}" download>{ICON['download']}Download template</a></p>
-      <p class="muted">Opens CloudFormation in {region}. IAM roles are global; switch region in the console if you keep stacks elsewhere.</p>
-      <p>Prefer the command line? Use <a href="#builder">the command builder above</a> to get one command for AWS CloudShell.</p>
-      <p><strong>Role name.</strong> The template names the role for you, so every agent role follows one convention you can match in CloudTrail:</p>
-      {codeblock(role_pattern(a), "text", "Role name")}
-      <p class="muted">The IDs appear only when you set them. A <code>*</code> in the repository name becomes a hyphen. IAM limits role names to 64 characters,
-      so the stack fails to create if your organization and repository names are too long to fit.</p>
-      {extra_params}
-      <details class="fold"><summary>Trust parameters</summary>
-        {trust_table}
-        <p class="muted">For separate dev and prod accounts, deploy the role in each with <code>TrustMode=environment</code> and store the ARN as an environment secret. See the <a href="../../prerequisites/#trust">prerequisites page</a>.</p>
-      </details>"""
-    step_secret = f"""
-      <p>Copy the stack's <code>RoleArn</code> output into a repository secret named <code>{e(a['secret'])}</code>
-      (Settings → Secrets and variables → Actions), or run:</p>
-      {codeblock(secret_cli, "bash", template=True, stack=a['stack_name'])}"""
-    step_workflow = f"""
-      <p>Save this file as <code>.github/workflows/{e(a['workflow_file'])}</code> in the repository you want reviewed, then adjust the region and filters.</p>
-      {wf}
-      <p class="muted">Keep the <code>pull_request</code> trigger and the fork guard. <code>pull_request_target</code> would expose secrets to untrusted fork code.</p>"""
-    return f"""
-<section id="setup">
-  <h2>Set up</h2>
+    ids_cli = codeblock("gh api orgs/{{ORG}} --jq .id\ngh api repos/{{ORG}}/{{REPO}} --jq .id", "bash", "Find the IDs", template=True)
+    role_body = f"""
   {account_note}
-  {builder_html(cfg, a, tpl_url)}
-  <p class="muted steps-hint">Open each step as you reach it. <button type="button" class="link" data-steps-toggle>Expand all</button></p>
-  <ol class="steps">
-    {step("step-oidc", "Check the prerequisite: GitHub OIDC provider", step_oidc, "once per AWS account")}
-    {step("step-model", "Check the Bedrock model", step_model)}
-    {step("step-deploy", "Deploy the agent's role", step_deploy)}
-    {step("step-secret", "Store the role ARN as a secret", step_secret)}
-    {step("step-workflow", "Add the workflow", step_workflow)}
-  </ol>
-</section>"""
+  <div class="builder" id="builder" data-builder data-stack="{e(a['stack_name'])}" data-template-url="{e(tpl_url)}" data-region="{e(region)}" data-agent="{e(a['role_agent'])}">
+    <div class="card">
+      <h3>Your repository</h3>
+      <p>The role trusts only this repository. These values fill in every deploy option and command on the page. Nothing leaves your browser.</p>
+      <div class="fields">
+        <label>GitHub organization name <span class="req">required</span><input type="text" data-field="org" placeholder="your-org" autocomplete="off" spellcheck="false"></label>
+        <label>GitHub organization ID <span class="opt">recommended</span><input type="text" inputmode="numeric" data-field="orgid" placeholder="*" autocomplete="off" spellcheck="false"></label>
+        <label>Repository name <span class="req">required</span><input type="text" data-field="repo" placeholder="your-repo" autocomplete="off" spellcheck="false"></label>
+        <label>Repository ID <span class="opt">recommended</span><input type="text" inputmode="numeric" data-field="repoid" placeholder="*" autocomplete="off" spellcheck="false"></label>
+        {extra}
+      </div>
+      <details class="hint"><summary>Where do I find the IDs?</summary>
+        {ids_cli}
+        <p class="muted">For a GitHub user account rather than an organization, use <code>gh api users/&lt;user&gt; --jq .id</code> for the first ID.
+        Leave an ID empty to use <code>*</code>, which works whether or not the repository uses immutable subject claims.
+        Use <code>*</code> as the repository name to trust every repository in the organization.</p>
+      </details>
+    </div>
+
+    <h3 class="options-title">Choose one way to deploy</h3>
+    <div class="options">
+      <div class="option">
+        <p class="option-kind">Option 1</p>
+        <h4>One click in the console</h4>
+        <p>Opens the template in CloudFormation with your values filled in. Sign in to the AWS account in this browser first.</p>
+        <a class="btn btn-primary" data-stack="{e(a['stack_name'])}" data-launch="{launch}" href="{launch}" target="_blank" rel="noopener">{ICON['launch']}Deploy to AWS</a>
+      </div>
+      <div class="option">
+        <p class="option-kind">Option 2</p>
+        <h4>Download the template</h4>
+        <p>Get the CloudFormation file and deploy it your own way: the console, a pipeline, or StackSets.</p>
+        <a class="btn" href="../../templates/{a['role_file']}" download>{ICON['download']}Download template</a>
+      </div>
+      <div class="option">
+        <p class="option-kind">Option 3</p>
+        <h4>AWS CLI command</h4>
+        <p>Builds one command from your values. Paste it into <a href="https://console.aws.amazon.com/cloudshell/home" target="_blank" rel="noopener">AWS CloudShell</a> or any terminal signed in to the account.</p>
+        <button class="btn" type="button" data-generate>Generate AWS CLI command</button>
+      </div>
+    </div>
+    <p class="builder-error" data-builder-error role="alert" hidden></p>
+    <div data-builder-output hidden>
+      {codeblock("", "bash", "AWS CLI")}
+      <p class="muted" data-builder-role></p>
+      <p class="muted">The command creates the stack, waits for it, and prints the role ARN.</p>
+    </div>
+  </div>
+
+  <p class="muted">In the console, fill in <strong>Required and Recommended Parameters</strong>, leave <strong>Optional Advanced Parameters</strong> at their defaults,
+  and acknowledge that the stack creates an IAM role. The link opens CloudFormation in {region}; IAM roles are global, so switch region if you keep stacks elsewhere.
+  When the stack finishes, its <code>RoleArn</code> output is what the repository needs next.</p>
+
+  <details class="fold"><summary>Parameters and role name</summary>
+    {params_table}
+    {extra_params}
+    <p>The template names the role for you, so every agent role follows one convention you can match in CloudTrail:</p>
+    {codeblock(role_pattern(a), "text", "Role name")}
+    <p class="muted">The IDs appear only when you set them. A <code>*</code> in the repository name becomes a hyphen. IAM limits role names to 64 characters,
+    so the stack fails to create if your organization and repository names are too long to fit.</p>
+  </details>
+  <details class="fold"><summary>Trust parameters</summary>
+    {trust_table}
+    <p class="muted">For separate dev and prod accounts, deploy the role in each with <code>TrustMode=environment</code> and store the ARN as an environment secret. See the <a href="../../prerequisites/#trust">prerequisites page</a>.</p>
+  </details>"""
+    role = stage("deploy-role", 1, "Deploy the agent role in your AWS account", f"<strong>Where:</strong> {e(a['deploy_where'])}", role_body)
+    return f"<section>{prereqs}</section>" + role + repo_stage(cfg, a, 2)
 
 
 def prompt_html(a: dict, shared: dict) -> str:
     aws_part = "aws-access.md" if a["access"] == "account-read" else "no-aws-access.md"
     aws_desc = ("read-only AWS CLI access through the agent's role, and what to do when a call is denied"
                 if a["access"] == "account-read" else "tells the agent it has no AWS CLI and must not guess at live AWS data")
-    return f"""
-<section id="prompt">
-  <h2>System prompt</h2>
+    body = f"""
   <p>The action builds the prompt at run time from fixed parts. Only trusted values (action inputs, repository name, file paths) are substituted in. The pull request's title, body, and diff are written to files the agent reads as data.</p>
   <ol class="assembly">
     <li><strong>Shared preamble.</strong> Context, input files, the untrusted-content rule, and hard rules: advisory, read-only, no secret values.</li>
@@ -726,8 +812,8 @@ def prompt_html(a: dict, shared: dict) -> str:
   <details class="fold" open><summary>Agent prompt</summary>{codeblock(a['prompt'], "markdown", "prompt.md")}</details>
   <details class="fold"><summary>Shared preamble</summary>{codeblock(shared['preamble.md'], "markdown", "preamble.md")}</details>
   <details class="fold"><summary>AWS access section</summary>{codeblock(shared[aws_part], "markdown", aws_part)}</details>
-  <details class="fold"><summary>Output contract</summary>{codeblock(shared['output.md'], "markdown", "output.md")}</details>
-</section>"""
+  <details class="fold"><summary>Output contract</summary>{codeblock(shared['output.md'], "markdown", "output.md")}</details>"""
+    return f'<section>{panel("prompt", "System prompt", body)}</section>'
 
 
 def agent_page(cfg: dict, a: dict, shared: dict) -> str:
@@ -743,11 +829,14 @@ def agent_page(cfg: dict, a: dict, shared: dict) -> str:
         extra_inputs = "<h3>Inputs only this agent has</h3>" + table(
             ["Input", "Default", "Description"],
             [[f"<code>{e(i['name'])}</code>", f"<code>{e(i['default'])}</code>", e(i["description"])] for i in a["extra_inputs"]])
-    toc = [("overview", "Overview"), ("setup", "Set up")]
+    toc = [("overview", "Overview")]
     if a["has_role"]:
-        toc.append(("permissions", "Permissions"))
+        toc += [("prerequisites", "Prerequisite checks"), ("deploy-role", "1. Deploy the role"),
+                ("setup-repo", "2. Set up the repository"), ("permissions", "Permissions")]
+    else:
+        toc.append(("setup-repo", "1. Set up the repository"))
     toc += [("prompt", "System prompt"), ("inputs", "Inputs")]
-    cta = (f'<a class="btn btn-primary" href="#step-deploy">{ICON["launch"]}Deploy</a>' if a["has_role"] else "")
+    cta = (f'<a class="btn btn-primary" href="#deploy-role">{ICON["launch"]}Deploy role</a>' if a["has_role"] else "")
     body = f"""
 <div class="wrap detail">
   <nav class="crumbs" aria-label="Breadcrumb"><a href="../../">Agents</a><span aria-hidden="true">/</span><span>{e(a['name'])}</span></nav>
@@ -786,13 +875,14 @@ def agent_page(cfg: dict, a: dict, shared: dict) -> str:
       {setup_html(cfg, a)}
       {permissions_html(a)}
       {prompt_html(a, shared)}
-      <section id="inputs">
-        <h2>Inputs</h2>
+      <section>
+        <details class="step" id="inputs"><summary><h2>Inputs</h2></summary><div class="step-body">
         {extra_inputs}
         <details class="fold"><summary>Inputs every agent shares</summary>
         {table(["Input", "Default", "Description"], [[f"<code>{e(i['name'])}</code>", f"<code>{e(i['default'])}</code>", e(i["description"])] for i in cfg['shared_inputs']])}
         </details>
         <p class="muted">Outputs: <code>verdict</code>, <code>highest-severity</code>, <code>findings-count</code>, <code>report-json</code>, <code>report-markdown</code>, <code>open-threads</code>.</p>
+        </div></details>
       </section>
     </div>
   </div>

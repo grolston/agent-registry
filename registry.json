@@ -2,6 +2,7 @@
   "title": "Agent Registry",
   "tagline": "Single-purpose AI review agents for pull requests. Each one runs Claude on Amazon Bedrock with its own least-privilege IAM role.",
   "repo": "grolston/agent-registry",
+  "site_url": "https://grolston.github.io/agent-registry/",
   "s3": {
     "bucket": "lib.rolston.cloud",
     "region": "us-east-1",
