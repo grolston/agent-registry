@@ -398,8 +398,7 @@ def page(cfg: dict, root: str, title: str, description: str, body: str, active: 
 </main>
 <footer class="site-footer">
   <div class="wrap">
-    <p>Agents run through <a href="https://github.com/{e(cfg["upstream"])}">{e(cfg["upstream"])}</a> and
-    <a href="https://github.com/anthropics/claude-code-action">claude-code-action</a> on Amazon Bedrock.</p>
+    <p>Agents run through <a href="https://github.com/anthropics/claude-code-action">claude-code-action</a> on Amazon Bedrock.</p>
     <p><a href="{root}about/">About</a> · <a href="{root}contribute/">Contribute an agent</a> · <a href="{root}registry.json">registry.json</a></p>
     <p class="gh-actions">{gh_buttons(cfg)}</p>
   </div>
@@ -907,7 +906,6 @@ def setup_page(cfg: dict, agents: list) -> str:
 
 def about_page(cfg: dict, agents: list) -> str:
     repo = f"https://github.com/{e(cfg['repo'])}"
-    up = f"https://github.com/{e(cfg['upstream'])}"
     body = f"""
 <div class="wrap prose-page">
   <p class="eyebrow">About</p>
@@ -922,9 +920,11 @@ def about_page(cfg: dict, agents: list) -> str:
   </section>
 
   <section>
-    <h2>Two repositories</h2>
-    {ul([f'<a href="{up}">{e(cfg["upstream"])}</a> holds the actions themselves: prompts, scripts, and report handling.',
-         f'<a href="{repo}">{e(cfg["repo"])}</a> holds this catalog: the metadata, role template, and example workflow for each agent, plus the script that builds the site.'])}
+    <h2>One repository</h2>
+    <p>Everything is in <a href="{repo}">{e(cfg["repo"])}</a>:</p>
+    {ul(["Each agent's metadata, system prompt, IAM role template, and example workflow.",
+         "The script that validates the agents and builds this site.",
+         "The pipeline that publishes the site and the templates when a change merges."])}
   </section>
 
   <section>
