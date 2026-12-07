@@ -920,15 +920,6 @@ def about_page(cfg: dict, agents: list) -> str:
   </section>
 
   <section>
-    <h2>One repository</h2>
-    <p>Everything is in <a href="{repo}">{e(cfg["repo"])}</a>:</p>
-    {ul(["The GitHub Actions that run the agents, in <code>.github/actions/</code>.",
-         "Each agent's metadata, system prompt, IAM role template, and example workflow.",
-         "The script that validates the agents and builds this site.",
-         "The pipeline that publishes the site and the templates when a change merges."])}
-  </section>
-
-  <section>
     <h2>How the agents are kept to least privilege</h2>
     {ul(["<strong>One role per agent.</strong> Each agent has its own IAM role from its own CloudFormation template: Anthropic models on Bedrock, the read APIs that agent needs, and an explicit deny on secret values and data.",
          "<strong>OIDC, no stored keys.</strong> Roles trust only <code>pull_request</code> jobs or a named GitHub environment in your repository, and can be pinned to a single workflow file in a central repository.",
