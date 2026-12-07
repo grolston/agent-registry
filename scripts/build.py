@@ -494,8 +494,8 @@ def index_page(cfg: dict, agents: list) -> str:
 </section>
 
 <section class="wrap">
-  <details class="prereq">
-    <summary>Prerequisite: your AWS account needs the GitHub OIDC provider</summary>
+  <details class="step prereq">
+    <summary><h2>Prerequisite: your AWS account needs the GitHub OIDC provider</h2></summary>
     <div class="prereq-body">
       <p>Every agent role trusts the IAM identity provider <code>oidc-provider/token.actions.githubusercontent.com</code>.
       It has to exist in the AWS account before you deploy an agent's CloudFormation template, or the role cannot be assumed.
