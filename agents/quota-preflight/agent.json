@@ -32,6 +32,6 @@
   ],
   "model_reason": "Mapping resources to quota codes and counting fan-out across IaC dialects needs strong multi-step reasoning.",
   "model": "us.anthropic.claude-opus-5-5",
-  "action": "grolston/github-actions-agents/.github/actions/quota-preflight@v1",
+  "action": "grolston/agent-registry/.github/actions/quota-preflight@v1",
   "stack_name": "github-pr-agent-quota-preflight"
 }

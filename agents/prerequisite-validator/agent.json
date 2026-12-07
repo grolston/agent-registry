@@ -32,6 +32,6 @@
   ],
   "model_reason": "Resolving references across CloudFormation, Terraform, CDK, and SDK code, then choosing the right metadata call, benefits from the strongest model.",
   "model": "us.anthropic.claude-opus-5-5",
-  "action": "grolston/github-actions-agents/.github/actions/prerequisite-validator@v1",
+  "action": "grolston/agent-registry/.github/actions/prerequisite-validator@v1",
   "stack_name": "github-pr-agent-prerequisite-validator"
 }
